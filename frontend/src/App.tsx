@@ -1,8 +1,10 @@
-// Placeholder: the calculator UI is written by the developer.
+import { Calculator } from './components/Calculator'
+
 function App() {
   return (
     <main>
       <h1>Calculator</h1>
+      <Calculator />
     </main>
   )
 }
