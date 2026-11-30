@@ -1,0 +1,1828 @@
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   ~\Documents\sezzle-calculator\frontend
+
+
+❯ read claude.md                                                                
+
+● I've read CLAUDE.md. Here's what it says:
+
+  Project: A calculator for the Sezzle take-home. The frontend is React +
+  TypeScript (Vite) and calls a Go REST service. It supports add, subtract,
+  multiply, divide, power, sqrt and percentage. The time budget is 2–4 hours.
+
+  How we work:
+  - You write all the production code. I challenge designs, write tests from
+    your spec, explain concepts, review code and generate boilerplate (Docker,
+    CI, README drafts).
+  - I don't touch production code unless you explicitly ask. If you're stuck, I
+    give a hint before offering a solution.
+  - I never weaken tests to make them pass, and I never commit or push.
+
+  Key backend decisions:
+  - Layout: cmd/server, internal/calculator (the domain logic, with no HTTP) and
+    internal/api. It uses only the standard library, with Go 1.22+ routing.
+  - Endpoints:
+    - POST /api/v1/calculate
+    - GET /api/v1/operations, which lists each operation and how many operands
+      it takes, so the frontend doesn't hardcode them
+    - GET /healthz
+    - A catch-all route that returns JSON 404s, and JSON 405s with an Allow
+      header
+  - Operations: a single registry maps each name to its operand count and
+    function. Percentage is a * b / 100; the overflow trade-off for extreme
+    values is documented.
+  - Numbers: float64 throughout. Non-finite operands are rejected with 400
+    invalid_operand. Results are checked centrally: ±Inf returns 422
+    result_out_of_range and NaN returns 422 undefined_result. A result of -0 is
+    turned into 0.
+  - Errors: every error uses the envelope {"error": {"code", "message"}}. The
+    domain returns sentinel errors, and a single table in the API layer maps
+    them to HTTP status codes. err.Error() is never sent to the client. Decoding
+    is strict: unknown fields and trailing data are rejected, and body size is
+    capped (413).
+  - Operational: server timeouts, graceful shutdown, slog request logging, and
+    PORT read from the environment. There's no CORS: Vite's proxy handles it in
+    dev and nginx in Docker.
+
+  Status: CLAUDE.md still shows every box unchecked. But your latest commit
+  (651e62a) marks the backend done, so the frontend is probably next, followed
+  by Docker, the README and PROMPTS.md.
+
+  What would you like to work on?
+
+✻ Sautéed for 9s · done 1:02 AM
+
+❯ This is my design:                                                            
+                                                                                
+  - Vite + React + TypeScript in frontend/, tests with Vitest and React Testing 
+  Library. Vite dev proxy sends /api to the Go backend on localhost:8080, so    
+  there is no CORS.                                                             
+  - Structure: src/api/ for a typed API client (no React in it),                
+  src/components/ for the UI.                                                   
+  - API client: getOperations() and calculate(operation, operands). It returns  
+  typed results and throws a typed ApiError carrying the backend error code,    
+  plus a separate case for network failures.                                    
+  - UI: the operation selector is loaded from GET /api/v1/operations, so        
+  nothing is hardcoded. The number of inputs follows the operation's arity (one 
+  for sqrt, two for the rest). A Calculate button, Enter to submit, a loading   
+  state, the result, and clear error messages.                                  
+  - Client-side validation before calling the API: empty or non-numeric inputs. 
+  Math errors like division by zero are left to the backend, which is the       
+  single source of truth.                                                       
+  - Error messages: map the backend error codes to friendly text in the UI,     
+  with a generic fallback for unknown codes.                                    
+  - Display: the backend returns raw IEEE-754 values, so the UI formats the     
+  result for display (for example 0.30000000000000004 shown as 0.3), as decided 
+  in the backend design.                                                        
+  - Responsive and accessible: labels, keyboard use, visible focus. Plain CSS,  
+  no UI library.                                                                
+  - Tests mock fetch instead of running the backend; no extra mocking library   
+  unless clearly justified.                                                     
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The overall design holds up: the API client is kept separate from React, the
+  backend decides what's mathematically valid, and the operation list comes from
+  /operations. I checked it against backend/internal/api/handler.go; these are
+  the points worth deciding before you write code.
+
+  1. Messages: the backend already sends user-facing ones
+
+  Your design makes the message field user-facing and stable. If the frontend
+  also maps codes to its own text, you have two copies of every message that can
+  drift apart. Two cleaner options:
+  - Show the backend message, and override only the codes where the UI wants 
+    different wording. I'd recommend this: it's simplest, and the API stays the
+    source of truth.
+  - Keep your own mapping, but justify it in the README (for example
+    localization, or UI-specific wording).
+
+  Either way, keep the fallback for unknown codes and for responses that aren't
+  JSON at all, such as a proxy's 502 HTML page.
+
+  2. ApiError needs three cases, not two
+
+  - Backend error: a response with the error envelope, carrying the HTTP status
+    and code.
+  - Network failure: fetch rejects.
+  - Unexpected response: the request reached a server, but the body isn't the
+    envelope (a 502/504 from Vite or nginx while the backend is down, or a 2xx
+    with a malformed body).
+
+  The third case is the one people forget, and in dev it's the one you'll
+  actually hit: the Vite proxy returns 502 or 504 when Go isn't running. Also
+  decide whether the client checks the shape of 2xx responses (is result a
+  number? is operations an array?) or only casts them. Checking with a small
+  hand-written type guard is cheap and testable.
+
+  3. "Non-numeric" needs a precise definition
+
+  Number() and parseFloat() accept inputs you probably want to reject:
+  - Number("") is 0, Number("  ") is 0, Number("0x10") is 16, and
+    Number("Infinity") is Infinity.
+  - parseFloat("12abc") is 12.
+
+  Write the rule down: trimmed, non-empty, a plain decimal with optional
+  exponent, and finite. Reject Infinity on the client too, because
+  JSON.stringify(Infinity) sends null. The backend would then return
+  invalid_json or a null-operand error rather than invalid_operand, so the user
+  would see a confusing message.
+
+  The input type is also a decision. <input type="number"> reports value === ""
+  for partly typed text like "1e", so you can't tell "empty" from "invalid", and
+  it behaves differently across browsers. type="text" with inputMode="decimal"
+  gives you full control. I'd choose that.
+
+  4. Display formatting: choose the rule and its edge cases
+
+  A rule like "round to 0.3" needs a definition. A common choice is
+  Number(x.toPrecision(12)) (or 15), then toLocaleString, or not. Edge cases to
+  decide and test:
+  - Very large and very small values: 1e21 and 1e-7 come out in exponent
+    notation by default.
+  - Integers above 2^53.
+  - -0: the backend already normalizes it.
+
+  Showing the raw value as well (in a title attribute, or "≈" next to the
+  rounded one) is a nice touch if you want it to be transparent. Put the
+  formatter in its own pure function, not inside a component, so it's easy to
+  unit test.
+
+  5. Operation names and labels
+
+  /operations returns {name, arity} and nothing else. That means the UI either
+  shows raw names like sqrt or keeps a name → label map, which partly
+  reintroduces hardcoding. Decide which you want:
+  - A label map with a fallback to the raw name. Unknown operations still work.
+    I'd go with this.
+  - Add label (and maybe operand names like "base" / "exponent") to the backend
+    response.
+
+  Operand labels matter for accessibility: "Operand 1" and "Operand 2" don't
+  tell the user which is the divisor.
+
+  6. States to specify
+
+  - /operations fails on load. Show an error with a Retry button; don't leave a
+    dead form.
+  - Stale results. When the operation or inputs change, clear the old result, or
+    mark it as belonging to the previous inputs.
+  - Switching from a binary operation to sqrt. Drop the second input's value so
+    it isn't sent.
+  - Double submit or overlapping requests. Disable the button while loading, or
+    ignore responses from older requests. An AbortController or a request id is
+    enough.
+  - Accessibility for results and errors. Put the result in an
+    aria-live="polite" region and use role="alert" for errors, so screen readers
+    announce them. Link field errors to their inputs with aria-invalid and
+    aria-describedby.
+  - Enter to submit. You get this for free with a real <form onSubmit> and a
+    type="submit" button, so there's no need for key handlers.
+
+  7. Tests
+
+  vi.stubGlobal('fetch', vi.fn()) (or vi.spyOn(globalThis, 'fetch')) is enough,
+  and needs no extra library. That's justified. Test two layers:
+  - The API client: request shape (method, URL, body, Content-Type), the success
+    response, each of the three error cases, and malformed JSON.
+  - Components: mock at the fetch level too, or mock the client module.
+    Fetch-level is more realistic. Module-level gives simpler tests, but ties
+    them to the client's internals. Pick one and say why.
+
+  Also unit test the input parser and the result formatter on their own, since
+  most edge cases are there.
+
+  Small items
+
+  - API paths: use a base path constant (/api/v1), not hardcoded strings spread
+    across the client.
+  - Proxy target: read it from an environment variable in vite.config.ts with a
+    default of localhost:8080, so Docker or other setups can override it.
+
+  ---
+
+  If you settle points 1–5, I can turn your spec into test files first (API
+  client, input parser, formatter, then components) so you can work test-first.
+  Do you want to start with the API client?
+
+✻ Churned for 30s · done 1:03 AM
+
+※ recap: We're building the React frontend for your Sezzle calculator, and I've reviewed your frontend design. Next, decide the open points (error messages, input parsing, display formatting, operation labels), then I'll write API client tests first. (turn off recaps in /config)
+
+❯ 1. Show the backend message: it is already user-facing and the API is the     
+  source of truth. The frontend only writes its own text for network failures   
+  and unexpected responses.                                                     
+  2. Three ApiError cases: backend error (status + code + message), network     
+  failure, and unexpected response (non-envelope body, e.g. the proxy's 502).   
+  2xx responses are checked with small hand-written type guards.                
+  3. Inputs are type="text" with inputMode="decimal". Rule: trimmed, non-empty, 
+  plain decimal with optional exponent, and finite (Infinity is rejected).      
+  4. A pure formatResult function: Number(x.toPrecision(15)), no                
+  toLocaleString. The raw value goes in a title attribute.                      
+  5. A label map in the frontend with fallback to the raw name, including       
+  operand labels (base/exponent, dividend/divisor, percent/of, a/b). The        
+  backend stays unchanged.                                                      
+  6. Accept all the states: retry when /operations fails, clear stale results   
+  on change, drop the second operand when switching to sqrt, disable submit     
+  while loading and ignore stale responses, aria-live for the result,           
+  role="alert" for errors, aria-invalid/aria-describedby on fields, and a real  
+  <form onSubmit>.                                                              
+  7. Component tests mock the API client module; the client itself is tested    
+  with a mocked fetch, so each layer is tested once.                            
+     Also accept the /api/v1 base path constant and the proxy target from an    
+  environment variable with localhost:8080 as default.                          
+                                                                                
+  Add a "Frontend design decisions" section to CLAUDE.md with all of this.      
+                                                                                
+  Then do the scaffold (this is boilerplate, so you write it): create frontend/ 
+  with Vite + React + TypeScript, add Vitest with jsdom, React Testing          
+  Library, user-event, jest-dom and v8 coverage, scripts for test and coverage, 
+  and the dev proxy. Create the folders src/api, src/components and src/lib,    
+  but don't write any application code yet: leave App as a placeholder. Run the 
+  install and confirm that npm test and npm run build work.                     
+
+● Update(~\Documents\sezzle-calculator\CLAUDE.md)
+  ⎿  Added 48 lines
+       81  - `PORT` read from env with a default.
+       82  - No CORS: Vite dev proxy in development, nginx same-origin pr
+           oxy for `/api` in Docker.
+       83 
+       84 +## Frontend design decisions                                  
+       85 +                                                              
+       86 +### Stack and layout                                          
+       87 +- Vite + React + TypeScript in `frontend/`; tests with Vitest 
+          +(jsdom), React Testing Library, user-event, jest-dom; v8 cover
+          +age.                                                          
+       88 +- `src/api/`: typed API client, no React. `src/components/`: U
+          +I. `src/lib/`: pure helpers (input parsing, result formatting,
+          + labels).                                                     
+       89 +- API base path is a single constant (`/api/v1`); no hardcoded
+          + URLs scattered in the client.                                
+       90 +- Vite dev proxy sends `/api` to the backend; target read from
+          + an env variable, default `http://localhost:8080`. No CORS.   
+       91 +- Plain CSS, no UI library.                                   
+       92 +                                                              
+       93 +### API client                                                
+       94 +- `getOperations()` and `calculate(operation, operands)` retur
+          +n typed results.                                              
+       95 +- 2xx bodies are validated with small hand-written type guards
+          + (no schema library); a body that fails the guard is an unexpe
+          +cted response.                                                
+       96 +- Failures throw `ApiError` with three distinct cases:        
+       97 +  - Backend error: response carries the error envelope -> HTTP
+          + status + `code` + `message`.                                 
+       98 +  - Network failure: `fetch` rejects.                         
+       99 +  - Unexpected response: a server answered but the body is not
+          + the envelope or fails the type guard (e.g. the Vite/nginx pro
+          +xy's 502/504 HTML when the backend is down).                  
+      100 +                                                              
+      101 +### Error messages                                            
+      102 +- The backend `message` is user-facing and the API is the sour
+          +ce of truth: the UI shows it as-is, no code -> text mapping.  
+      103 +- The frontend writes its own text only for network failures a
+          +nd unexpected responses.                                      
+      104 +                                                              
+      105 +### Input validation (client-side)                            
+      106 +- Inputs are `type="text"` with `inputMode="decimal"` (not `ty
+          +pe="number"`, which hides partial input like `"1e"` as `""`). 
+      107 +- Valid operand: trimmed, non-empty, plain decimal with option
+          +al exponent, finite. Rejects `""`, whitespace, `0x10`, `12abc`
+          +, `Infinity`, `NaN` (`JSON.stringify(Infinity)` would send `nu
+          +ll`).                                                         
+      108 +- Math errors (division by zero, negative sqrt, out of range) 
+          +are left to the backend.                                      
+      109 +                                                              
+      110 +### Result display                                            
+      111 +- Pure `formatResult(x)`: `Number(x.toPrecision(15))`, no `toL
+          +ocaleString` (e.g. 0.30000000000000004 -> 0.3).               
+      112 +- The raw value is shown in a `title` attribute on the result.
+      113 +                                                              
+      114 +### Operations and labels                                     
+      115 +- The operation list and arity come from `GET /api/v1/operatio
+          +ns`; the number of inputs follows arity.                      
+      116 +- A frontend label map gives display names and operand labels 
+          +(power: base/exponent, divide: dividend/divisor, percentage: p
+          +ercent/of, others: a/b); unknown operations fall back to the r
+          +aw name and generic labels. Backend unchanged.                
+      117 +                                                              
+      118 +### UI states and accessibility                               
+      119 +- `/operations` failure -> error message with a Retry button. 
+      120 +- Changing operation or inputs clears the stale result/error. 
+      121 +- Switching to a unary operation drops the second operand so i
+          +t is never sent.                                              
+      122 +- Submit disabled while loading; responses from superseded req
+          +uests are ignored.                                            
+      123 +- Real `<form onSubmit>` with a `type="submit"` button (Enter 
+          +submits for free).                                            
+      124 +- Result in an `aria-live="polite"` region; errors use `role="
+          +alert"`; field errors via `aria-invalid` + `aria-describedby`;
+          + visible focus; responsive layout.                            
+      125 +                                                              
+      126 +### Testing                                                   
+      127 +- API client tested once, with a mocked `fetch` (`vi.stubGloba
+          +l` / `vi.spyOn`): request shape, success, the three error case
+          +s, malformed JSON.                                            
+      128 +- Components tested with the API client module mocked (`vi.moc
+          +k`), so each layer is tested once.                            
+      129 +- Pure helpers (parser, formatter, labels) unit-tested directl
+          +y.                                                            
+      130 +- No extra mocking library.                                   
+      131 +                                                              
+      132  ## Status
+      133  - [ ] Backend
+      134  - [ ] Frontend
+
+  Ran 1 shell command · 1 failed (ctrl+o to expand)
+
+● Bash(cd /c/Users/Santi/Documents/sezzle-calculator && npm create vite@latest
+      frontend -- --template react-ts --no-interactive 2>&1 | tail -15; ls -a
+      frontend fronten…)
+  ⎿  > npx
+     > cva frontend --template react-ts --no-interactive
+     … +36 lines (ctrl+o to expand)
+  ⎿  Created .gitignore +24
+       1 +# Logs                                                         
+       2 +logs                                                           
+       3 +*.log                                                          
+       4 +npm-debug.log*                                                 
+       5 +yarn-debug.log*                                                
+       6 +yarn-error.log*                                                
+       7 +pnpm-debug.log*                                                
+       8 +lerna-debug.log*                                               
+       9 +                                                               
+      10 +node_modules                                                   
+      11 +dist                                                           
+      12 +dist-ssr                                                       
+      13 +*.local                                                        
+      14 +                                                               
+      15 +# Editor directories and files                                 
+      16 +.vscode/*                                                      
+      17 +!.vscode/extensions.json                                       
+      18 +.idea                                                          
+      19 +.DS_Store                                                      
+      20 +*.suo                                                          
+      21 +*.ntvs*                                                        
+      22 +*.njsproj                                                      
+      23 +*.sln                                                          
+      24 +*.sw?                                                          
+  ⎿  Created .oxlintrc.json +8
+      1 +{                                                               
+      2 +  "$schema": "./node_modules/oxlint/configuration_schema.json", 
+      3 +  "plugins": ["react", "typescript", "oxc"],                    
+      4 +  "rules": {                                                    
+      5 +    "react/rules-of-hooks": "error",                            
+      6 +    "react/only-export-components": ["warn", { "allowConstantExp
+        +ort": true }]                                                   
+      7 +  }                                                             
+      8 +}                                                               
+  ⎿  Created README.md +32
+       1 +# React + TypeScript + Vite                                    
+       2 +                                                               
+       3 +This template provides a minimal setup to get React working in 
+         +Vite with HMR and some Oxlint rules.                           
+       4 +                                                               
+       5 +Currently, two official plugins are available:                 
+       6 +                                                               
+       7 +- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-
+         +react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.r
+         +s)                                                             
+       8 +- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plu
+         +gin-react/blob/main/packages/plugin-react-swc) uses [SWC](https
+         +://swc.rs/)                                                    
+       9 +                                                               
+      10 +## React Compiler                                              
+      11 +                                                               
+      12 +The React Compiler is not enabled on this template because of i
+         +ts impact on dev & build performances. To add it, see [this doc
+         +umentation](https://react.dev/learn/react-compiler/installation
+         +).                                                             
+      13 +                                                               
+      14 +## Expanding the Oxlint configuration                          
+      15 +                                                               
+      16 +If you are developing a production application, we recommend en
+         +abling type-aware lint rules by installing `tsrs` and editing `
+         +.oxlintrc.json`:                                               
+      17 +                                                               
+      18 +```json                                                        
+      19 +{                                                              
+      20 +  "$schema": "./node_modules/oxlint/configuration_schema.json",
+      21 +  "plugins": ["react", "typescript", "oxc"],                   
+      22 +  "options": {                                                 
+      23 +    "typeAware": true                                          
+      24 +  },                                                           
+      25 +  "rules": {                                                   
+      26 +    "react/rules-of-hooks": "error",                           
+      27 +    "react/only-export-components": ["warn", { "allowConstantEx
+         +port": true }]                                                 
+      28 +  }                                                            
+      29 +}                                                              
+      30 +```                                                            
+      31 +                                                               
+      32 +See the [Oxlint rules documentation](https://oxc.rs/docs/guide/
+         +usage/linter/rules) for the full list of rules and categories. 
+  ⎿  Created index.html +13
+       1 +<!doctype html>                                                
+       2 +<html lang="en">                                               
+       3 +  <head>                                                       
+       4 +    <meta charset="UTF-8" />                                   
+       5 +    <link rel="icon" type="image/svg+xml" href="/favicon.svg" /
+         +>                                                              
+       6 +    <meta name="viewport" content="width=device-width, initial-
+         +scale=1.0" />                                                  
+       7 +    <title>frontend</title>                                    
+       8 +  </head>                                                      
+       9 +  <body>                                                       
+      10 +    <div id="root"></div>                                      
+      11 +    <script type="module" src="/src/main.tsx"></script>        
+      12 +  </body>                                                      
+      13 +</html>                                                        
+  ⎿  Created package.json +25
+       1 +{                                                              
+       2 +  "name": "frontend",                                          
+       3 +  "private": true,                                             
+       4 +  "version": "0.0.0",                                          
+       5 +  "type": "module",                                            
+       6 +  "scripts": {                                                 
+       7 +    "dev": "vite",                                             
+       8 +    "build": "tsc -b && vite build",                           
+       9 +    "lint": "oxlint",                                          
+      10 +    "preview": "vite preview"                                  
+      11 +  },                                                           
+      12 +  "dependencies": {                                            
+      13 +    "react": "^19.3.1",                                        
+      14 +    "react-dom": "^19.3.1"                                     
+      15 +  },                                                           
+      16 +  "devDependencies": {                                         
+      17 +    "@types/node": "^26.6.6",                                  
+      18 +    "@types/react": "^19.3.0",                                 
+      19 +    "@types/react-dom": "^19.3.0",                             
+      20 +    "@vitejs/plugin-react": "^6.3.0",                          
+      21 +    "oxlint": "^1.94.0",                                       
+      22 +    "typescript": "~7.0.2",                                    
+      23 +    "vite": "^8.4.0"                                           
+      24 +  }                                                            
+      25 +}                                                              
+  ⎿  … +13 files changed
+     public\favicon.svg
+     public\icons.svg
+     src\App.css
+     +10 more
+  ⎿  (timeout 3m)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bash(npm install 2>&1 | tail -5 && npm install -D vitest @vitest/coverage-v8
+      jsdom @testing-library/react @testing-library/dom
+      @testing-library/user-event @testing-l…)
+  ⎿  9 packages are looking for funding
+       run `npm fund` for details
+     … +25 lines (ctrl+o to expand)
+  ⎿  Updated package.json +8 -1
+      14      "react-dom": "^19.3.1"
+      15    },
+      16    "devDependencies": {
+      17 +    "@testing-library/dom": "^10.4.2",                         
+      18 +    "@testing-library/jest-dom": "^8.0.0",                     
+      19 +    "@testing-library/react": "^16.3.3",                       
+      20 +    "@testing-library/user-event": "^14.6.13",                 
+      21      "@types/node": "^26.6.6",
+      22      "@types/react": "^19.3.0",
+      23      "@types/react-dom": "^19.3.0",
+      24      "@vitejs/plugin-react": "^6.3.0",
+      25 +    "@vitest/coverage-v8": "^5.1.2",                           
+      26 +    "jsdom": "^31.0.1",                                        
+      27      "oxlint": "^1.94.0",
+      28      "typescript": "~7.0.2",
+      23 -    "vite": "^8.4.0"                                           
+      29 +    "vite": "^8.4.0",                                          
+      30 +    "vitest": "^5.1.2"                                         
+      31    }
+      32  }
+  ⎿  … +1 file changed
+     package-lock.json
+  ⎿  (timeout 6m 40s)
+
+  Listed 1 directory (ctrl+o to expand)
+
+● I've installed the dependencies and am now writing the Vite/Vitest config, the
+  placeholder App and the test setup.
+
+● Bash(rm -rf src/assets src/App.css public/icons.svg && mkdir -p src/api
+      src/components src/lib src/test && touch src/api/.gitkeep
+      src/components/.gitkeep src/lib/.gi…)
+  ⎿  *.ntvs*
+     *.njsproj
+     *.sln
+     … +2 lines (ctrl+o to expand)
+  ⎿  Created src\api\.gitkeep
+  ⎿  Created src\components\.gitkeep
+  ⎿  Created src\lib\.gitkeep
+  ⎿  Updated .gitignore +1
+      22  *.njsproj
+      23  *.sln
+      24  *.sw?
+      25 +coverage                                                       
+  ⎿  Updated index.html +1 -1
+       4      <meta charset="UTF-8" />
+       5      <link rel="icon" type="image/svg+xml" href="/favicon.svg" /
+          >
+       6      <meta name="viewport" content="width=device-width, initial-
+          scale=1.0" />
+       7 -    <title>frontend</title>                                    
+       7 +    <title>Calculator</title>                                  
+       8    </head>
+       9    <body>
+      10      <div id="root"></div>
+  ⎿  … +11 files changed
+     package.json
+     public\icons.svg
+     src\App.css
+     +8 more
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've added the frontend design section to CLAUDE.md and scaffolded frontend/.
+  npm test and npm run build both pass, and so do npm run coverage and npm run 
+  lint. I haven't checked the dev proxy against a running backend yet.
+
+  CLAUDE.md: a new "Frontend design decisions" section sits just before Status,
+  covering your seven points plus the base path and proxy env var.
+
+  frontend/:
+  - Versions: created with create-vite, which gave Vite 8, React 19 and
+    TypeScript 7. Testing uses Vitest 5, jsdom, React Testing Library,
+    user-event, jest-dom and @vitest/coverage-v8.
+  - Scripts: test (vitest run), test:watch and coverage, alongside the generated
+    dev, build, lint and preview.
+  - vite.config.ts:
+    - The dev proxy sends /api to API_PROXY_TARGET, defaulting to
+      http://localhost:8080. I didn't give it a VITE_ prefix, so it's never
+      exposed to client code.
+    - The test block sets jsdom, the setup file, and v8 coverage limited to src/
+      (test files, src/test/ and main.tsx excluded).
+  - src/test/setup.ts: registers the jest-dom matchers and runs RTL cleanup
+    after each test. I left Vitest globals off, so tests import
+    describe/it/expect explicitly. Because of that, RTL can't clean up
+    automatically, which is why the setup file does it.
+  - Folders: src/api, src/components and src/lib are empty apart from a .gitkeep
+    each, so git tracks them.
+  - App: App.tsx is a placeholder with just a "Calculator" heading.
+    src/App.test.tsx is a one-line smoke test that only proves the test setup
+    works; you can delete it once real tests exist.
+
+  Cleanup:
+  - Removed the demo assets (src/assets, App.css, public/icons.svg).
+  - Cut index.css down to a minimal reset.
+  - Set the page title to "Calculator".
+  - Added coverage to .gitignore.
+
+  Also generated, left as is: an oxlint config and a template README.md. You may
+  want to replace that README later or merge it into the root one.
+
+  Nothing is committed. Next, I can write the API client tests from your spec,
+  in src/api/client.test.ts, so you can write the client against them.
+
+✻ Churned for 1m 32s · done 1:10 AM
+
+※ recap: We're building the calculator frontend: I added the frontend design decisions to CLAUDE.md and scaffolded frontend/, where tests, build and lint pass. Next, I can write the API client tests so you can implement the client against them. (turn off recaps in /config)
+
+❯ Scaffold looks good. Now write the tests for the pure logic, following the    
+  Frontend design decisions in CLAUDE.md. Tests only: don't write any           
+  implementation files.                                                         
+                                                                                
+  1. src/lib/parseOperand.test.ts: the input parser. Valid cases (integers,     
+  decimals, negatives, leading dot like ".5", exponents like "1e3" and          
+  "-2.5E-4", surrounding whitespace). Invalid cases with a clear reason: empty, 
+  only spaces, "12abc", "0x10", "Infinity", "1e400" (not finite), "1,5",        
+  "--1", "1e".                                                                  
+  2. src/lib/formatResult.test.ts: the display formatter. 0.30000000000000004   
+  shows as "0.3", integers stay as they are, negatives, very large and very     
+  small values, and that it never shows "-0".                                   
+  3. src/api/client.test.ts: the API client with a mocked fetch. getOperations  
+  and calculate: request shape (method, URL with the /api/v1 base path, JSON    
+  body, Content-Type), success responses, and the three error cases: backend    
+  error envelope (status, code and message), network failure, and unexpected    
+  response (a 502 with an HTML body, and a 2xx with a malformed body).          
+                                                                                
+  When you're done, list the exported functions, types and signatures I need to 
+  implement in each file.                                                       
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● toPrecision(15) can round Number.MAX_VALUE up to "Infinity", so I'm adding a
+  test for that edge case across the three test files. · summary
+
+● Write(src\lib\parseOperand.test.ts)
+  ⎿  Wrote 49 lines to src\lib\parseOperand.test.ts
+       1 // @vitest-environment node
+       2 import { describe, expect, it } from 'vitest'
+       3 import { parseOperand } from './parseOperand'
+       4 
+       5 // Rule (CLAUDE.md, Frontend design decisions > Input validation
+         ):
+       6 // trimmed, non-empty, plain decimal with optional exponent, fin
+         ite.
+       7 
+       8 describe('parseOperand: valid input', () => {
+     … +41 lines (ctrl+o to expand)
+
+● Write(src\lib\formatResult.test.ts)
+  ⎿  Wrote 70 lines to src\lib\formatResult.test.ts
+       1 // @vitest-environment node
+       2 import { describe, expect, it } from 'vitest'
+       3 import { formatResult } from './formatResult'
+       4 
+       5 // Rule (CLAUDE.md, Frontend design decisions > Result display):
+       6 // Number(x.toPrecision(15)), no toLocaleString.
+       7 
+       8 describe('formatResult', () => {
+       9   it('hides IEEE-754 noise', () => {
+      10     expect(formatResult(0.1 + 0.2)).toBe('0.3')
+     … +60 lines (ctrl+o to expand)
+
+● Write(src\api\client.test.ts)
+  ⎿  Wrote 257 lines to src\api\client.test.ts
+       1 // @vitest-environment node
+       2 import { afterEach, beforeEach, describe, expect, it, vi } from
+         'vitest'
+       3 import { API_BASE, ApiError, calculate, getOperations } from './
+         client'
+       4 
+       5 // Spec: CLAUDE.md, Frontend design decisions > API client.
+       6 // The client calls fetch(url, init) with a string URL.
+       7 
+       8 const fetchMock = vi.fn<typeof fetch>()
+     … +249 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've written the three test files and no implementation. They fail for the
+  expected reason only: ./parseOperand, ./formatResult and ./client don't exist
+  yet. The App smoke test still passes. npm run build will also fail until those
+  modules exist, because tsc -b type-checks the test files too.
+
+  The three test files run under Vitest's Node environment instead of jsdom,
+  since none of them needs a DOM.
+
+  What to implement
+
+  src/lib/parseOperand.ts
+
+  export type ParseResult =
+    | { ok: true; value: number }
+    | { ok: false; error: 'empty' | 'invalid' | 'not_finite' }
+
+  export function parseOperand(input: string): ParseResult
+  - 'empty': nothing left after trimming.
+  - 'invalid': not a plain decimal. This covers 12abc, 0x10, Infinity, NaN, 1,5,
+    --1, 1e, ., - and 1 2.
+  - 'not_finite': a valid decimal that overflows, such as 1e400 or -1e400.
+
+  You asked only for "a clear reason". I chose three error codes so the form can
+  show a different message for each, for example "Enter a number" or "Number is
+  too large". If you'd rather have one generic invalid case, tell me and I'll
+  merge them in the tests.
+
+  src/lib/formatResult.ts
+
+  export function formatResult(value: number): string
+  This is the edge case you need to handle: the planned
+  Number(x.toPrecision(15)) turns Number.MAX_VALUE into Infinity, because
+  rounding to 15 digits goes up past the largest float. The tests require a
+  finite value never to be shown as "Infinity". They don't dictate how you fix
+  it; falling back to String(value) when the rounded value isn't finite would
+  pass. -0 already displays as "0" because String(-0) is "0".
+
+  src/api/client.ts
+
+  export const API_BASE = '/api/v1'
+
+  export interface Operation { name: string; arity: number }
+  export interface CalculationResult { operation: string; operands: number[];
+  result: number }
+
+  export type ApiErrorKind = 'backend' | 'network' | 'unexpected'
+
+  export class ApiError extends Error {
+    readonly kind: ApiErrorKind
+    readonly status: number | undefined  // HTTP status; undefined for 'network'
+    readonly code: string | undefined    // backend error code; only for 
+  'backend'
+    // message: the backend's message for 'backend', your own non-empty text 
+  otherwise
+    // cause:   the original error for 'network' (standard Error `cause` option)
+  }
+
+  export function getOperations(): Promise<Operation[]>  // unwraps { 
+  operations: [...] }
+  export function calculate(operation: string, operands: number[]):
+  Promise<CalculationResult>
+  What the tests expect from the client:
+  - It calls fetch(url, init) with a string URL.
+  - getOperations sends a GET (no method, or 'GET') with no body.
+  - calculate sends a POST with Content-Type: application/json. Headers can be a
+    plain object or a Headers instance.
+
+  How responses are classified:
+  - 'backend': a non-2xx response whose body is a valid envelope (error.code and
+    error.message are both strings).
+  - 'unexpected': any of the following:
+    - a non-2xx response that isn't a valid envelope, including HTML and partial
+      envelopes
+    - a 2xx response that isn't JSON
+    - a 2xx response that fails the type guard
+    - In every case status is set and code is undefined.
+  - 'network': fetch rejected.
+
+  The type guards check that name is a string and arity is a number. For a
+  calculation they check that operation is a string, operands is an array of
+  numbers and result is a number.
+
+  Open points
+
+  - Trailing dot and leading plus ("5.", "+5"): neither is tested, because the
+    spec doesn't decide them. Number() accepts both. Tell me which way you want
+    each and I'll add the cases.
+  - Request cancellation: none of the API functions take an AbortSignal. You can
+    ignore stale responses in the component instead. If you'd rather cancel
+    requests, I'll add a signal parameter and tests for it.
+
+✻ Worked for 1m 39s · done 1:18 AM
+
+※ recap: You're building the calculator frontend test-first, and I've written failing tests for parseOperand, formatResult and the API client. Next, you implement those three modules until npm test passes, and handle the Number.MAX_VALUE display edge case. (turn off recaps in /config)
+❯ Accept the three parse error codes. Accept "5." and "+5" as valid and add     
+  them to the tests. No AbortSignal: the component will ignore stale responses. 
+                                                                                
+  I implemented the three modules and all tests pass. Now write the component   
+  tests for the calculator UI, following the Frontend design decisions in       
+  CLAUDE.md and mocking the API client module as decided. Cover: loading the    
+  operations (including the error state with Retry), the operation selector     
+  with friendly labels, the number of inputs following the arity with operand   
+  labels, client-side validation messages linked to their fields, a successful  
+  calculation shown formatted with the raw value available, backend error       
+  messages shown as returned, network and unexpected errors, clearing a stale   
+  result when inputs change, dropping the second operand when switching to      
+  sqrt, disabling submit while loading, ignoring a stale response, and          
+  submitting with Enter.                                                        
+                                                                                
+  Tests only, no implementation. List the components, props and accessible      
+  names (labels, roles, button text) the tests expect.                          
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Your parser already accepts "5." and "+5", so those two cases only need adding
+  to the tests. Then I'll write the component tests.
+
+● Update(src\lib\parseOperand.test.ts)
+  ⎿  Added 3 lines
+      15      ['-0.5', -0.5, 'negative decimal'],
+      16      ['.5', 0.5, 'leading dot'],
+      17      ['-.5', -0.5, 'negative with leading dot'],
+      18 +    ['5.', 5, 'trailing dot'],                                 
+      19 +    ['+5', 5, 'leading plus'],                                 
+      20 +    ['+.5', 0.5, 'leading plus with leading dot'],             
+      21      ['1e3', 1000, 'exponent'],
+      22      ['-2.5E-4', -0.00025, 'negative mantissa, uppercase E, nega
+          tive exponent'],
+      23      ['1e+3', 1000, 'explicit positive exponent sign'],
+
+● Write(src\components\Calculator.test.tsx)
+  ⎿  Wrote 510 lines to src\components\Calculator.test.tsx
+       1 import { act, render, screen, within } from '@testing-library/re
+         act'
+       2 import userEvent from '@testing-library/user-event'
+       3 import { afterEach, describe, expect, it, vi } from 'vitest'
+       4 import { ApiError, calculate, getOperations } from '../api/clien
+         t'
+       5 import type { CalculationResult, Operation } from '../api/client
+         '
+       6 import { Calculator } from './Calculator'
+       7 
+     … +503 lines (ctrl+o to expand)
+
+● Update(src\components\Calculator.test.tsx)
+  ⎿  Removed 1 line
+      294      await fillAndSubmit(user, { a: '1', b: '0' })
+      295 
+      296      expect(await screen.findByRole('alert')).toHaveTextContent
+           (message)
+      297 -    expect(screen.queryByText(/^\d/, { selector: '[title]' }))
+          -.not.toBeInTheDocument()                                      
+      297    })
+      298 
+      299    it.each([
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The new test file type-checks and lints cleanly, failing only because
+  ./Calculator is missing. I'm checking that Testing Library maps <output 
+  aria-label="Result"> to role="status" before handing it over. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've written src/components/Calculator.test.tsx and added "5.", "+5" and "+.5"
+  to the parser tests. Your parser already passes them, so all 84 existing
+  tests pass. The component test file type-checks and lints cleanly. Its only
+  failure is that ./Calculator doesn't exist yet, and npm run build will fail
+  for the same reason until it does.
+
+  The tests reach the component only through roles, labels and visible text. How
+  you split it into sub-components is up to you.
+
+  What the tests expect
+
+  Component: src/components/Calculator.tsx with a named export Calculator and no
+  props. It calls getOperations() on mount. The API client is mocked with
+  vi.mock, but ApiError stays the real class, so instanceof works.
+
+  While operations load
+  - Text matching /loading operations/i.
+  - No selector and no submit button yet.
+
+  If loading operations fails
+  - A role="alert" element showing the ApiError's message.
+  - A button named "Retry" that calls getOperations() again. On success, the
+    alert and Retry button disappear.
+
+  Operation selector
+  - A native <select> labelled "Operation" (role combobox).
+  - One <option> per operation in API order. The text is the friendly label and
+    the value is the raw name.
+  - The first operation is selected by default.
+  - Labels: Add, Subtract, Multiply, Divide, Power, Square root, Percentage. An
+    unknown operation shows its raw name.
+
+  Operand inputs: one textbox per unit of arity, in order. Each is type="text"
+  with inputMode="decimal" and starts empty.
+
+  ┌─────────────────────────┬─────────────────────────┐
+  │        operation        │         labels          │
+  ├─────────────────────────┼─────────────────────────┤
+  │ add, subtract, multiply │ a, b                    │
+  ├─────────────────────────┼─────────────────────────┤
+  │ divide                  │ Dividend, Divisor       │
+  ├─────────────────────────┼─────────────────────────┤
+  │ power                   │ Base, Exponent          │
+  ├─────────────────────────┼─────────────────────────┤
+  │ percentage              │ Percent, Of             │
+  ├─────────────────────────┼─────────────────────────┤
+  │ sqrt                    │ a                       │
+  ├─────────────────────────┼─────────────────────────┤
+  │ unknown                 │ Operand 1, Operand 2, … │
+  └─────────────────────────┴─────────────────────────┘
+
+  Submit button
+  - A button whose name starts with "Calculat", so both "Calculate" and
+    "Calculating…" pass.
+  - It sits in a real <form>, so pressing Enter in an input submits.
+  - It is disabled while a request is pending.
+
+  Field errors (validation)
+  - When you submit, every field is validated, and any errors stop the API from
+    being called.
+  - An invalid field gets aria-invalid="true" and an accessible description
+    through aria-describedby:
+    - empty → /enter a number/i
+    - invalid → /valid number/i
+    - not_finite → /too large/i
+  - Field errors don't need role="alert".
+
+  Result
+  - A live region with role status and accessible name "Result". Either <output 
+    aria-label="Result"> or role="status" with aria-labelledby works; I checked
+    both with a throwaway test and deleted it afterwards.
+  - Inside it, an element whose text is formatResult(result) and whose title is
+    String(result).
+  - The raw value must not also appear as visible text in the region.
+
+  Calculation errors
+  - One role="alert" element showing error.message for any ApiError.
+  - A generic message for anything that isn't an ApiError; internal error text
+    is never shown.
+  - A backend error does not mark the fields invalid.
+
+  Behaviour choices the tests make
+
+  These follow from CLAUDE.md, but each one is a decision you should agree with:
+
+  1. Inputs stay editable while a request is pending. If you change an input or
+     the operation, the pending request is superseded: submit becomes enabled
+     again, and when that request's response or error arrives it is ignored. The
+     out-of-order test depends on this: request 1 is pending, you edit and send
+     request 2, request 2 resolves, and then request 1 resolves late.
+  2. Switching to sqrt keeps the first operand and drops the second. Switching
+     back to a binary operation leaves the second field empty.
+  3. sqrt labels its single input a. That's what CLAUDE.md's "others: a/b" rule
+     gives. "Number" or "Value" might read better. If you want that, tell me,
+     and update the label map in CLAUDE.md to match.
+
+✻ Cogitated for 2m 41s · done 1:39 AM
+
+※ recap: The frontend tests for your Sezzle calculator are written. The component tests in `Calculator.test.tsx` fail only because `src/components/Calculator.tsx` doesn't exist yet. Next, implement it, after deciding whether the single `sqrt` input should stay labelled `a`.
+
+❯ I'm delegating the styling to you: it's presentation, not logic. Update the   
+  "How we work" section in CLAUDE.md to say the AI may also write the CSS.      
+                                                                                
+  Design the CSS for the calculator in src/index.css. Requirements:             
+  - Plain CSS, no UI library or framework.                                      
+  - Clean and simple: a centered card, a clear form layout, and a prominent     
+  result.                                                                       
+  - Responsive: works well on mobile (360px wide) and desktop.                  
+  - Accessible: sufficient color contrast, a visible focus ring, touch targets  
+  of at least 44px, and clear styles for invalid fields (aria-invalid="true"),  
+  field errors, the error alert and the disabled submit button.                 
+  - Light and dark mode through prefers-color-scheme.                           
+  - Use the existing markup and class names (calculator, field, field-error,    
+  error, result). If you need extra classes, tell me which, but don't change    
+  the component logic.                                                          
+                                                                                
+  Then run npm test and npm run build to confirm nothing broke.                 
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The markup has everything the CSS needs, so I won't ask for any extra classes.
+  I'll style the existing classes plus native elements scoped under
+  .calculator, starting with the CLAUDE.md update.
+
+● Update(~\Documents\sezzle-calculator\CLAUDE.md)
+  ⎿  Added 1 line
+      13  ## How we work (AI-assisted TDD)
+      14  - The developer writes all production code (Go domain and handl
+          ers, React components and API client).
+      15  - The AI's role: challenge designs, write tests from the develo
+          per's spec, explain Go/TypeScript concepts, review code, and ge
+          nerate boilerplate (scaffolding, Docker, CI, README drafts).
+      16 +- The AI may also write the CSS (presentation only): it styles 
+         +the existing markup and class names, may propose extra classes,
+         + but never changes component logic.                            
+      17  - Never write or modify production code unless explicitly asked
+          . When the developer is stuck, give hints or explain the concep
+          t before offering a solution.
+      18  - Tests must not be weakened to make them pass.
+      19  - Do not commit or push; the developer reviews and commits ever
+          y change.
+
+● Write(src\index.css)
+  ⎿  Added 308 lines
+       1 +/* ============================================================
+         +==============                                                 
+       2 +   Design tokens                                               
+       3 +   Contrast (WCAG AA): text >= 4.5:1, borders/focus ring >= 3:1
+         + on --surface.                                                 
+       4 +   ============================================================
+         +============== */                                              
+       5 +                                                               
+       6 +:root {                                                        
+       7 +  color-scheme: light dark;                                    
+       8 +                                                               
+       9 +  --bg: #f3f4f6;                                               
+      10 +  --surface: #ffffff;                                          
+      11 +  --text: #111827;          /* 17.7:1 on surface */            
+      12 +  --text-muted: #4b5563;    /* 7.6:1 on surface */             
+      13 +  --border: #6b7280;        /* 4.8:1 on surface (input boundary
+         +, 3:1 required) */                                             
+      14 +                                                               
+      15 +  --accent: #1d4ed8;        /* button bg; white text 6.7:1 */  
+      16 +  --accent-hover: #1e40af;                                     
+      17 +  --accent-text: #ffffff;                                      
+      18 +  --focus: #2563eb;         /* 5.2:1 on surface */             
+      19 +                                                               
+      20 +  --danger: #b91c1c;        /* 6.5:1 on surface */             
+      21 +  --danger-bg: #fef2f2;                                        
+      22 +  --danger-border: #dc2626;                                    
+      23 +                                                               
+      24 +  --disabled-bg: #e5e7eb;                                      
+      25 +  --disabled-text: #4b5563; /* 6.1:1 on disabled-bg */         
+      26 +                                                               
+      27 +  --result-bg: #eff6ff;                                        
+      28 +  --result-text: #1e3a8a;   /* 9.7:1 on result-bg */           
+      29 +                                                               
+      30 +  --radius: 0.75rem;                                           
+      31 +  --radius-sm: 0.5rem;                                         
+      32 +  --shadow: 0 1px 3px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 /
+         + 0.06);                                                        
+      33 +  --control-height: 2.75rem; /* 44px touch target */           
+      34 +}                                                              
+      35 +                                                               
+      36 +@media (prefers-color-scheme: dark) {                          
+      37 +  :root {                                                      
+      38 +    --bg: #0b1120;                                             
+      39 +    --surface: #1f2937;                                        
+      40 +    --text: #f9fafb;          /* 14.7:1 on surface */          
+      41 +    --text-muted: #d1d5db;    /* 10.4:1 on surface */          
+      42 +    --border: #9ca3af;        /* 5.9:1 on surface */           
+      43 +                                                               
+      44 +    --accent: #93c5fd;        /* button bg; dark text 9.6:1 */ 
+      45 +    --accent-hover: #bfdbfe;                                   
+      46 +    --accent-text: #0b1120;                                    
+      47 +    --focus: #93c5fd;         /* 7.9:1 on surface */           
+      48 +                                                               
+      49 +    --danger: #fca5a5;        /* 7.4:1 on surface */           
+      50 +    --danger-bg: #3b1219;                                      
+      51 +    --danger-border: #f87171;                                  
+      52 +                                                               
+      53 +    --disabled-bg: #374151;                                    
+      54 +    --disabled-text: #d1d5db; /* 7.0:1 on disabled-bg */       
+      55 +                                                               
+      56 +    --result-bg: #172554;                                      
+      57 +    --result-text: #dbeafe;   /* 12.6:1 on result-bg */        
+      58 +                                                               
+      59 +    --shadow: 0 1px 3px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0 
+         +/ 0.3);                                                        
+      60 +  }                                                            
+      61 +}                                                              
+      62 +                                                               
+      63 +/* ============================================================
+         +==============                                                 
+      64 +   Base                                                        
+      65 +   ============================================================
+         +============== */                                              
+      66 +                                                               
+      67  *,
+      68  *::before,
+      69  *::after {
+     ...
+       72 
+       73  body {
+       74    margin: 0;
+       75 +  min-height: 100vh;                                          
+       76    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, s
+           ans-serif;
+       77 +  font-size: 1rem;                                            
+       78    line-height: 1.5;
+       79 +  color: var(--text);                                         
+       80 +  background: var(--bg);                                      
+       81  }
+       82 +                                                              
+       83 +main {                                                        
+       84 +  width: 100%;                                                
+       85 +  max-width: 28rem;                                           
+       86 +  margin: 0 auto;                                             
+       87 +  padding: 2rem 1rem;                                         
+       88 +}                                                             
+       89 +                                                              
+       90 +h1 {                                                          
+       91 +  margin: 0 0 1rem;                                           
+       92 +  font-size: 1.75rem;                                         
+       93 +  font-weight: 700;                                           
+       94 +  text-align: center;                                         
+       95 +}                                                             
+       96 +                                                              
+       97 +/* ===========================================================
+          +===============                                               
+       98 +   Card                                                       
+       99 +   ===========================================================
+          +=============== */                                            
+      100 +                                                              
+      101 +.calculator {                                                 
+      102 +  display: flex;                                              
+      103 +  flex-direction: column;                                     
+      104 +  gap: 1.25rem;                                               
+      105 +  padding: 1.5rem;                                            
+      106 +  background: var(--surface);                                 
+      107 +  border-radius: var(--radius);                               
+      108 +  box-shadow: var(--shadow);                                  
+      109 +}                                                             
+      110 +                                                              
+      111 +.calculator > p {                                             
+      112 +  margin: 0;                                                  
+      113 +  color: var(--text-muted);                                   
+      114 +}                                                             
+      115 +                                                              
+      116 +.calculator form {                                            
+      117 +  display: flex;                                              
+      118 +  flex-direction: column;                                     
+      119 +  gap: 1rem;                                                  
+      120 +}                                                             
+      121 +                                                              
+      122 +/* ===========================================================
+          +===============                                               
+      123 +   Fields                                                     
+      124 +   ===========================================================
+          +=============== */                                            
+      125 +                                                              
+      126 +.field {                                                      
+      127 +  display: flex;                                              
+      128 +  flex-direction: column;                                     
+      129 +  gap: 0.375rem;                                              
+      130 +}                                                             
+      131 +                                                              
+      132 +.field label {                                                
+      133 +  font-weight: 600;                                           
+      134 +}                                                             
+      135 +                                                              
+      136 +.calculator input,                                            
+      137 +.calculator select {                                          
+      138 +  width: 100%;                                                
+      139 +  min-height: var(--control-height);                          
+      140 +  padding: 0.5rem 0.75rem;                                    
+      141 +  /* >= 16px prevents iOS Safari from zooming in on focus. */ 
+      142 +  font: inherit;                                              
+      143 +  font-size: max(1rem, 16px);                                 
+      144 +  color: var(--text);                                         
+      145 +  background: var(--surface);                                 
+      146 +  border: 1px solid var(--border);                            
+      147 +  border-radius: var(--radius-sm);                            
+      148 +}                                                             
+      149 +                                                              
+      150 +.calculator input {                                           
+      151 +  font-variant-numeric: tabular-nums;                         
+      152 +}                                                             
+      153 +                                                              
+      154 +.calculator select {                                          
+      155 +  cursor: pointer;                                            
+      156 +}                                                             
+      157 +                                                              
+      158 +.calculator input[aria-invalid='true'] {                      
+      159 +  border: 2px solid var(--danger-border);                     
+      160 +  /* Keeps text from shifting when the border gets thicker. */
+      161 +  padding: calc(0.5rem - 1px) calc(0.75rem - 1px);            
+      162 +}                                                             
+      163 +                                                              
+      164 +.field-error {                                                
+      165 +  display: flex;                                              
+      166 +  gap: 0.375rem;                                              
+      167 +  margin: 0;                                                  
+      168 +  font-size: 0.875rem;                                        
+      169 +  font-weight: 500;                                           
+      170 +  color: var(--danger);                                       
+      171 +}                                                             
+      172 +                                                              
+      173 +/* Icon so the error is not conveyed by color alone (decorativ
+          +e, not read). */                                              
+      174 +.field-error::before {                                        
+      175 +  content: '!' / '';                                          
+      176 +  flex: none;                                                 
+      177 +  display: inline-grid;                                       
+      178 +  place-items: center;                                        
+      179 +  width: 1.125rem;                                            
+      180 +  height: 1.125rem;                                           
+      181 +  margin-top: 0.125rem;                                       
+      182 +  font-size: 0.75rem;                                         
+      183 +  font-weight: 700;                                           
+      184 +  color: var(--surface);                                      
+      185 +  background: var(--danger);                                  
+      186 +  border-radius: 50%;                                         
+      187 +}                                                             
+      188 +                                                              
+      189 +/* ===========================================================
+          +===============                                               
+      190 +   Buttons (submit and Retry)                                 
+      191 +   ===========================================================
+          +=============== */                                            
+      192 +                                                              
+      193 +.calculator button {                                          
+      194 +  min-height: var(--control-height);                          
+      195 +  padding: 0.5rem 1.25rem;                                    
+      196 +  font: inherit;                                              
+      197 +  font-weight: 600;                                           
+      198 +  color: var(--accent-text);                                  
+      199 +  background: var(--accent);                                  
+      200 +  border: none;                                               
+      201 +  border-radius: var(--radius-sm);                            
+      202 +  cursor: pointer;                                            
+      203 +  transition: background-color 120ms ease;                    
+      204 +}                                                             
+      205 +                                                              
+      206 +.calculator button[type='submit'] {                           
+      207 +  width: 100%;                                                
+      208 +  margin-top: 0.25rem;                                        
+      209 +}                                                             
+      210 +                                                              
+      211 +.calculator button:hover:not(:disabled) {                     
+      212 +  background: var(--accent-hover);                            
+      213 +}                                                             
+      214 +                                                              
+      215 +.calculator button:disabled {                                 
+      216 +  color: var(--disabled-text);                                
+      217 +  background: var(--disabled-bg);                             
+      218 +  cursor: not-allowed;                                        
+      219 +}                                                             
+      220 +                                                              
+      221 +/* ===========================================================
+          +===============                                               
+      222 +   Focus: visible ring for keyboard users on every interactive
+          + element                                                      
+      223 +   ===========================================================
+          +=============== */                                            
+      224 +                                                              
+      225 +.calculator :is(input, select, button):focus-visible {        
+      226 +  outline: 3px solid var(--focus);                            
+      227 +  outline-offset: 2px;                                        
+      228 +}                                                             
+      229 +                                                              
+      230 +/* ===========================================================
+          +===============                                               
+      231 +   Result                                                     
+      232 +   ===========================================================
+          +=============== */                                            
+      233 +                                                              
+      234 +.result {                                                     
+      235 +  padding: 1rem;                                              
+      236 +  font-size: 2rem;                                            
+      237 +  font-weight: 700;                                           
+      238 +  line-height: 1.2;                                           
+      239 +  font-variant-numeric: tabular-nums;                         
+      240 +  text-align: center;                                         
+      241 +  color: var(--result-text);                                  
+      242 +  background: var(--result-bg);                               
+      243 +  border-radius: var(--radius-sm);                            
+      244 +  /* Very large or very small results (1.5e+300) must not over
+          +flow the card. */                                             
+      245 +  overflow-wrap: anywhere;                                    
+      246 +}                                                             
+      247 +                                                              
+      248 +/* The live region stays in the DOM (so screen readers track i
+          +t) but takes no                                               
+      249 +   space until it has content. */                             
+      250 +.result:empty {                                               
+      251 +  display: none;                                              
+      252 +}                                                             
+      253 +                                                              
+      254 +.result span {                                                
+      255 +  cursor: help; /* the raw value is in the title attribute */ 
+      256 +}                                                             
+      257 +                                                              
+      258 +/* ===========================================================
+          +===============                                               
+      259 +   Error alert (load failure and calculation errors)          
+      260 +   ===========================================================
+          +=============== */                                            
+      261 +                                                              
+      262 +.calculator .error {                                          
+      263 +  margin: 0;                                                  
+      264 +  padding: 0.75rem 1rem;                                      
+      265 +  font-weight: 500;                                           
+      266 +  color: var(--danger);                                       
+      267 +  background: var(--danger-bg);                               
+      268 +  border: 1px solid var(--danger-border);                     
+      269 +  border-left-width: 4px;                                     
+      270 +  border-radius: var(--radius-sm);                            
+      271 +}                                                             
+      272 +                                                              
+      273 +/* ===========================================================
+          +===============                                               
+      274 +   Responsive                                                 
+      275 +   ===========================================================
+          +=============== */                                            
+      276 +                                                              
+      277 +@media (max-width: 400px) {                                   
+      278 +  main {                                                      
+      279 +    padding: 1rem 0.75rem;                                    
+      280 +  }                                                           
+      281 +                                                              
+      282 +  h1 {                                                        
+      283 +    font-size: 1.5rem;                                        
+      284 +  }                                                           
+      285 +                                                              
+      286 +  .calculator {                                               
+      287 +    padding: 1.25rem 1rem;                                    
+      288 +  }                                                           
+      289 +                                                              
+      290 +  .result {                                                   
+      291 +    font-size: 1.75rem;                                       
+      292 +  }                                                           
+      293 +}                                                             
+      294 +                                                              
+      295 +/* ===========================================================
+          +===============                                               
+      296 +   Motion and forced colors                                   
+      297 +   ===========================================================
+          +=============== */                                            
+      298 +                                                              
+      299 +@media (prefers-reduced-motion: reduce) {                     
+      300 +  .calculator button {                                        
+      301 +    transition: none;                                         
+      302 +  }                                                           
+      303 +}                                                             
+      304 +                                                              
+      305 +/* Windows High Contrast: keep borders, focus and disabled sta
+          +te visible. */                                                
+      306 +@media (forced-colors: active) {                              
+      307 +  .calculator input[aria-invalid='true'] {                    
+      308 +    border-color: Mark;                                       
+      309 +  }                                                           
+      310 +                                                              
+      311 +  .calculator button:disabled {                               
+      312 +    color: GrayText;                                          
+      313 +    border: 1px solid GrayText;                               
+      314 +  }                                                           
+      315 +                                                              
+      316 +  .calculator :is(input, select, button):focus-visible {      
+      317 +    outline-color: Highlight;                                 
+      318 +  }                                                           
+      319 +}                                                             
+
+● I listed contrast ratios in the CSS comments, so I'll compute them to confirm,
+  then run the tests and build.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Every pair passes WCAG AA. A few of the ratios in my comments were slightly
+  off, so I'll correct them, add a fallback for the content alt-text syntax, and
+  run tests and build.
+
+● Bash(sed -i \
+       -e 's|/\* 9.7:1 on result-bg \*/|/* 9.5:1 on result-bg */|' \…)
+  ⎿  3:   Contrast (WCAG AA): text >= 4.5:1, borders/focus ring >= 3:1 on -
+     -surface.
+     11:  --text: #111827;          /* 17.7:1 on surface */
+     … +23 lines (ctrl+o to expand)
+  ⎿  Updated src\index.css +10 -9
+      25    --disabled-text: #4b5563; /* 6.1:1 on disabled-bg */
+      26 
+      27    --result-bg: #eff6ff;
+      28 -  --result-text: #1e3a8a;   /* 9.7:1 on result-bg */           
+      28 +  --result-text: #1e3a8a;   /* 9.5:1 on result-bg */           
+      29 
+      30    --radius: 0.75rem;
+      31    --radius-sm: 0.5rem;
+     ...
+      37    :root {
+      38      --bg: #0b1120;
+      39      --surface: #1f2937;
+      40 -    --text: #f9fafb;          /* 14.7:1 on surface */          
+      41 -    --text-muted: #d1d5db;    /* 10.4:1 on surface */          
+      42 -    --border: #9ca3af;        /* 5.9:1 on surface */           
+      40 +    --text: #f9fafb;          /* 14.0:1 on surface */          
+      41 +    --text-muted: #d1d5db;    /* 10.0:1 on surface */          
+      42 +    --border: #9ca3af;        /* 5.8:1 on surface */           
+      43 
+      44 -    --accent: #93c5fd;        /* button bg; dark text 9.6:1 */ 
+      44 +    --accent: #93c5fd;        /* button bg; dark text 10.4:1 */
+      45      --accent-hover: #bfdbfe;
+      46      --accent-text: #0b1120;
+      47 -    --focus: #93c5fd;         /* 7.9:1 on surface */           
+      47 +    --focus: #93c5fd;         /* 8.1:1 on surface */           
+      48 
+      49 -    --danger: #fca5a5;        /* 7.4:1 on surface */           
+      49 +    --danger: #fca5a5;        /* 7.7:1 on surface */           
+      50      --danger-bg: #3b1219;
+      51      --danger-border: #f87171;
+      52 
+     ...
+      54      --disabled-text: #d1d5db; /* 7.0:1 on disabled-bg */
+      55 
+      56      --result-bg: #172554;
+      57 -    --result-text: #dbeafe;   /* 12.6:1 on result-bg */        
+      57 +    --result-text: #dbeafe;   /* 12.0:1 on result-bg */        
+      58 
+      59      --shadow: 0 1px 3px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0
+          / 0.3);
+      60    }
+     ...
+      172 
+      173  /* Icon so the error is not conveyed by color alone (decorativ
+           e, not read). */
+     … +7 lines (ctrl+o to expand)
+  ⎿  (timeout 3m)
+
+● I've written the CSS in src/index.css and updated "How we work" in CLAUDE.md
+  to say the AI may write CSS but never changes component logic. All 129 tests
+  pass and npm run build succeeds. I haven't looked at it in a browser, so the
+  layout at 360px and in dark mode still needs a visual check, for example with
+  npm run dev.
+
+  No extra classes needed. The CSS uses your five classes plus native elements
+  scoped under .calculator: form, label, input, select, button,
+  input[aria-invalid='true'] and button:disabled. The component is unchanged.
+
+  Layout
+  - The page is a centered column up to 28rem wide, with the h1 above a card
+    (.calculator).
+  - Fields stack as label, then input, then error message.
+  - The submit button spans the full width.
+  - The result is large, bold and centered in a tinted box. It wraps long values
+    like 1.5e+300 so they don't overflow the card.
+  - .result:empty hides the result box until there's a value. It stays in the
+    page, so screen readers still announce the result when it appears.
+
+  Responsive: below 400px wide, the padding and font sizes shrink. Inputs use at
+  least 16px text so iOS Safari doesn't zoom in when you tap them.
+
+  Accessibility
+  - Contrast: colors are defined once as CSS variables, with a dark-mode set
+    under prefers-color-scheme. I calculated the contrast of every pair with a
+    script. All text is at least 4.5:1 and borders and the focus ring are at
+    least 3:1, in both modes; the exact ratios are in the comments.
+  - Focus: a 3px ring with a 2px gap on every input, select and button when
+    focused by keyboard (:focus-visible).
+  - Touch targets: inputs, the select and buttons are all at least 44px tall.
+  - Invalid field: a 2px red border. Its padding is adjusted so the text doesn't
+    shift.
+  - Field error: red text with a decorative "!" badge, so the error isn't shown
+    by color alone. The badge has empty alt text, so screen readers don't read
+    it.
+  - Error alert: a tinted box with a thick left border.
+  - Disabled button: grey with a not-allowed cursor, and its text still meets
+    contrast.
+  - Reduced motion and Windows High Contrast: the button's colour transition is
+    turned off for users who ask for reduced motion. In High Contrast mode the
+    invalid border, focus ring and disabled state use system colors so they stay
+    visible.
+
+  Two possible improvements, both needing small markup changes:
+  - Give the Retry button its own class if you want it styled as a secondary
+    button. Right now it looks the same as Calculate.
+  - Add a visible "Result" heading above the value. Today the label exists only
+    as aria-label, so sighted users see the number without a caption.
+
+✻ Cooked for 1m 17s · done 1:57 AM
+
+※ recap: We're building the calculator frontend, and I just finished the CSS; all 129 tests and the build pass. Next, open `npm run dev` and check the layout at 360px wide and in dark mode, which I haven't viewed in a browser.
+
+❯ I checked the UI in the browser. Skip both suggested markup changes for now;  
+  I'll list them in the README as possible improvements.                        
+                                                                                
+  Also, oxlint flags a precision-losing literal in formatResult.test.ts         
+  (123456789.123456789); fix it without changing what the test checks.          
+                                                                                
+  Then review my frontend code (Calculator.tsx, operationLabels.ts, client.ts,  
+  parseOperand.ts, formatResult.ts) as a senior React and TypeScript engineer.  
+  List the issues, don't change the code.                                       
+
+● Bash(node -e 'console.log(123456789.123456789===123456789.12345679)' && sed -i
+      's/123456789\.123456789/123456789.12345679/' src/lib/formatResult.test.ts
+      && grep -n 1…)
+  ⎿  true
+     31:    expect(formatResult(123456789.12345679)).toBe('123456789.123457
+     ')
+     … +31 lines (ctrl+o to expand)
+  ⎿  Updated src\lib\formatResult.test.ts +1 -1
+      28 
+      29    it('rounds to 15 significant digits', () => {
+      30      expect(formatResult(1 / 3)).toBe('0.333333333333333')
+      31 -    expect(formatResult(123456789.123456789)).toBe('123456789.1
+         -23457')                                                        
+      31 +    expect(formatResult(123456789.12345679)).toBe('123456789.12
+         +3457')                                                         
+      32    })
+      33 
+      34    it('does not add thousands separators (no toLocaleString)', (
+          ) => {
+  ⎿  (timeout 2m)
+
+● I swapped the literal for its shortest round-trip form, which is the same
+  double, so the test still passes. Coverage runs next to show which branches
+  need review. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● oxlint now passes with no warnings, all 129 tests pass, and coverage is 100%
+  of lines and 91% of branches. I haven't changed any of your code.
+
+  Review
+
+  Should fix
+
+  1. A bad arity from the backend crashes loading and leaves the UI stuck.
+  (client.ts isOperation, Calculator.tsx load effect)
+  - isOperation only checks typeof arity === 'number', so an arity of -1, 1.5 or
+    NaN passes the type check.
+  - Then Array(ops[0].arity).fill('') throws RangeError inside the .then success
+    callback. That rejection is never handled, so the screen shows "Loading
+    operations…" forever with no Retry button.
+  - A very large arity like 1e9 would freeze the tab instead.
+  - Fix: have the type check require Number.isInteger(arity) && arity >= 1,
+    optionally with a small upper limit. That turns it into an unexpected error,
+    which the existing error path already handles.
+
+  2. Unknown names that match built-in object properties break the label lookup.
+  (operationLabels.ts)
+  - OPERATION_LABELS[name] reads through the object prototype, so
+    operationLabel('toString') returns a function, not the raw name.
+  - OPERAND_LABELS['constructor'] is Object, whose .length is 1, so an operation
+    with arity 1 would get a function as its "labels" and labels.map would
+    throw.
+  - This is unlikely in practice, but the fallback for unknown operations is
+    exactly what this code is meant to guarantee.
+  - Fix: use Object.hasOwn(...), a Map, or objects created with
+    Object.create(null).
+
+  3. Hardcoded ids. (Calculator.tsx: "operation", operand-${i})
+  - Two calculators on one page, or this component next to anything else using
+    id="operation", would produce duplicate IDs. Labels and aria-describedby
+    would then point at the wrong element.
+  - Fix: React's useId() prefix solves this.
+
+  4. An empty operations list shows a broken form. (Calculator.tsx)
+  - If getOperations() returns [], the user sees an empty select and a working
+    Calculate button.
+  - Submitting sends calculate('', []) and the backend replies
+    unknown_operation.
+  - Fix: render an explicit "No operations available" state instead.
+
+  Worth improving
+
+  5. The component does too much for its size. (Calculator.tsx)
+  - It has nine useStates covering three concerns: loading operations, form
+    state, and the request lifecycle.
+  - result, calcError and pending can combine into states that shouldn't exist.
+    Nothing combines them today, but nothing prevents it either.
+  - Two options:
+    - Extract useOperations() (returning {operations, error, retry}) and
+      useCalculation() (returning {status, result, error, submit, supersede}).
+    - Or model the request as a discriminated union: {status:'idle'} | 
+      {status:'pending'} | {status:'success', result} | {status:'error', 
+      message}.
+  - The component tests stay valid either way, because they only test behaviour.
+
+  6. Focus management. (Calculator.tsx)
+  - After a failed validation, focus stays on the button. Moving focus to the
+    first invalid input is the standard pattern for form errors.
+  - After clicking Retry, the button disappears and focus falls back to <body>.
+  - "Loading operations…" isn't in a live region, so screen-reader users aren't
+    told when loading finishes.
+
+  7. Type-safety gaps that TypeScript can catch.
+  - Record<string, string>[name] is typed string, not string | undefined, so TS
+    can't see that ?? name is needed. Turning on noUncheckedIndexedAccess in
+    tsconfig.app.json would catch that kind of thing. That's my scaffold's
+    fault, so I can change the config if you want, since it isn't production
+    code.
+  - parsed.map((p) => (p.ok ? p.value : 0)) uses a dummy 0 only to satisfy the
+    compiler. A type-guard filter, or building operands in the same loop as the
+    errors, avoids it.
+  - Calculator derives ParseError with Extract<…>. Exporting type ParseError
+    from parseOperand.ts is clearer.
+  - ApiError could be a discriminated union so that code: string is guaranteed
+    when kind === 'backend'. That's optional.
+
+  8. client.ts: the status on a malformed success response is hardcoded to 200.
+  - getOperations and calculate call unexpected(200) because request() only
+    returns the body and drops the status.
+  - A malformed 201 or 204 would report the wrong status.
+  - Fix: return {status, body} from request().
+
+  Nits
+
+  - operationLabels.ts: the label arrays are shared and mutable. Typing them
+    readonly string[] or as const prevents accidental mutation.
+  - client.ts:
+    - There's no Accept: application/json header.
+    - There's no timeout, so a hung request keeps the form pending until the
+      user edits something. AbortSignal.timeout() would fix that if you ever
+      want it.
+    - Unexpected responses aren't logged, which makes debugging harder. A
+      console.warn with the status would be cheap.
+  - Calculator.tsx: a <section> with no accessible name is treated as a generic
+    container. Use a div, or name it with aria-labelledby.
+  - parseOperand.ts: "1e-400" silently becomes 0. That's arguably correct (it's
+    finite), but put it in the README alongside the float decisions.
+  - formatResult.ts: integers above 15 digits are shown rounded
+    (9007199254740993 → 9007199254740990), with only the title showing the exact
+    value. That's the trade-off you accepted; just document it.
+  - Tests: CLAUDE.md says the pure helpers, including labels, are unit-tested
+    directly, but operationLabels.ts has no test of its own; only the component
+    tests cover it. I can write operationLabels.test.ts, including the cases for
+    #2.
+
+  Where to start: #1 to #3 are small and are real bugs. #4 to #6 are what a
+  reviewer would raise. Want me to write tests for #1 to #4 first, so you can
+  fix them test-first?
+
+✻ Cooked for 1m 21s · done 2:08 AM
+
+❯ Accept 1, 2, 3, 4 and 8, plus these nits: readonly/as const label arrays, a   
+  div instead of the unnamed section, export ParseError from parseOperand.ts,   
+  and no dummy 0 when building operands. Everything else goes to the README as  
+  possible improvements: 5 (hooks or a discriminated union), 6 (focus           
+  management and a live region for loading), 7 (noUncheckedIndexedAccess,       
+  ApiError as a discriminated union), timeout, Accept header, logging, and      
+  document 1e-400 -> 0 and the 15-digit display rounding.                       
+                                                                                
+  TDD first: write the tests for 1, 2, 4 and 8, plus operationLabels.test.ts.   
+  Tests only, don't change the implementation.                                  
+
+● Update(src\api\client.test.ts)
+  ⎿  Added 32 lines
+      122      ['operation without arity', { operations: [{ name: 'add' }
+           ] }],
+      123      ['operation with non-string name', { operations: [{ name:
+           1, arity: 2 }] }],
+      124      ['operation with non-number arity', { operations: [{ name:
+            'add', arity: '2' }] }],
+      125 +    // Arity must be a positive integer: the UI builds Array(a
+          +rity) from it,                                                
+      126 +    // which throws RangeError for negative or fractional leng
+          +ths.                                                          
+      127 +    ['operation with zero arity', { operations: [{ name: 'add'
+          +, arity: 0 }] }],                                             
+      128 +    ['operation with negative arity', { operations: [{ name: '
+          +add', arity: -1 }] }],                                        
+      129 +    ['operation with fractional arity', { operations: [{ name:
+          + 'add', arity: 1.5 }] }],                                     
+      130 +    ['one bad operation among valid ones', { operations: [{ na
+          +me: 'add', arity: 2 }, { name: 'sqrt', arity: -1 }] }],       
+      131      ['body is null', null],
+      132    ])('throws an unexpected ApiError for a 2xx with a malformed
+            body (%s)', async (_, body) => {
+      133      fetchMock.mockResolvedValue(jsonResponse(200, body))
+     ...
+      137      expect(err.status).toBe(200)
+      138    })
+      139 
+      140 +  it('accepts unary and binary arities', async () => {        
+      141 +    const ops = [                                             
+      142 +      { name: 'sqrt', arity: 1 },                             
+      143 +      { name: 'add', arity: 2 },                              
+      144 +    ]                                                         
+      145 +    fetchMock.mockResolvedValue(jsonResponse(200, { operations
+          +: ops }))                                                     
+      146 +                                                              
+      147 +    await expect(getOperations()).resolves.toEqual(ops)       
+      148 +  })                                                          
+      149 +                                                              
+      150 +  it('reports the actual 2xx status for a malformed body', asy
+          +nc () => {                                                    
+      151 +    fetchMock.mockResolvedValue(jsonResponse(201, { unexpected
+          +: true }))                                                    
+      152 +                                                              
+      153 +    const err = await expectApiError(getOperations())         
+      154 +    expect(err.kind).toBe('unexpected')                       
+      155 +    expect(err.status).toBe(201)                              
+      156 +  })                                                          
+      157 +                                                              
+      158 +  it('throws an unexpected ApiError with status 204 for an emp
+          +ty response', async () => {                                   
+      159 +    fetchMock.mockResolvedValue(new Response(null, { status: 2
+          +04 }))                                                        
+      160 +                                                              
+      161 +    const err = await expectApiError(getOperations())         
+      162 +    expect(err.kind).toBe('unexpected')                       
+      163 +    expect(err.status).toBe(204)                              
+      164 +  })                                                          
+      165 +                                                              
+      166    it('throws an unexpected ApiError for a 2xx with a non-JSON 
+           body', async () => {
+      167      fetchMock.mockResolvedValue(textResponse(200, '<html></htm
+           l>'))
+      168 
+● Update(src\api\client.test.ts)
+  ⎿  Added 16 lines
+      286      expect(err.kind).toBe('unexpected')
+      287      expect(err.status).toBe(200)
+      288    })
+      289 +                                                              
+      290 +  it('reports the actual 2xx status for a malformed body', asy
+          +nc () => {                                                    
+      291 +    fetchMock.mockResolvedValue(jsonResponse(201, { operation:
+          + 'add', operands: [1, 2] }))                                  
+      292 +                                                              
+      293 +    const err = await expectApiError(calculate('add', [1, 2]))
+      294 +    expect(err.kind).toBe('unexpected')                       
+      295 +    expect(err.status).toBe(201)                              
+      296 +  })                                                          
+      297 +                                                              
+      298 +  it('throws an unexpected ApiError with status 204 for an emp
+          +ty response', async () => {                                   
+      299 +    fetchMock.mockResolvedValue(new Response(null, { status: 2
+          +04 }))                                                        
+      300 +                                                              
+      301 +    const err = await expectApiError(calculate('add', [1, 2]))
+      302 +    expect(err.kind).toBe('unexpected')                       
+      303 +    expect(err.status).toBe(204)                              
+      304 +  })                                                          
+      305  })
+
+● Update(src\components\Calculator.test.tsx)
+  ⎿  Added 11 lines
+      110      expect(screen.queryByRole('button', { name: 'Retry' })).no
+           t.toBeInTheDocument()
+      111    })
+      112 
+      113 +  it('shows an empty state, not a broken form, when the API re
+          +turns no operations', async () => {                           
+      114 +    getOperationsMock.mockResolvedValue([])                   
+      115 +    render(<Calculator />)                                    
+      116 +                                                              
+      117 +    expect(await screen.findByText(/no operations available/i)
+          +).toBeInTheDocument()                                         
+      118 +    expect(screen.queryByRole('combobox', { name: 'Operation' 
+          +})).not.toBeInTheDocument()                                   
+      119 +    expect(screen.queryByRole('button', { name: /^calculat/i }
+          +)).not.toBeInTheDocument()                                    
+      120 +    expect(screen.queryByText(/loading operations/i)).not.toBe
+          +InTheDocument()                                               
+      121 +    expect(calculateMock).not.toHaveBeenCalled()              
+      122 +  })                                                          
+      123 +                                                              
+      124    it('shows the backend message when loading fails with a back
+           end error', async () => {
+      125      getOperationsMock.mockRejectedValue(
+      126        new ApiError('backend', 'Something went wrong.', { statu
+           s: 500, code: 'internal_error' }),
+
+● Write(src\lib\operationLabels.test.ts)
+  ⎿  Wrote 93 lines to src\lib\operationLabels.test.ts
+      1 // @vitest-environment node
+      2 import { describe, expect, expectTypeOf, it } from 'vitest'
+      3 import { operandLabels, operationLabel } from './operationLabels'
+      4 
+      5 // Spec: CLAUDE.md, Frontend design decisions > Operations and la
+        bels.
+      6 
+      7 // Names that exist on Object.prototype: a plain object lookup wo
+        uld return
+      8 // inherited functions instead of falling back.
+     … +85 lines (ctrl+o to expand)
+
+● Update(src\lib\operationLabels.test.ts)
+  ⎿  Removed 10 lines
+      75      },
+      76    )
+      77 
+      78 -  it('returns one label per operand for every known operation',
+         - () => {                                                       
+      79 -    for (const [name, arity] of [                              
+      80 -      ['add', 2],                                              
+      81 -      ['sqrt', 1],                                             
+      82 -      ['percentage', 2],                                       
+      83 -    ] as const) {                                              
+      84 -      expect(operandLabels(name, arity)).toHaveLength(arity)   
+      85 -    }                                                          
+      86 -  })                                                           
+      87 -                                                               
+      78    // Compile-time check (enforced by `tsc -b` in `npm run build
+          `): the shared
+      79    // label arrays are returned as readonly so callers cannot mu
+          tate them.
+      80    it('returns a readonly array type', () => {
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've written the tests and changed no implementation. 14 new tests fail, each
+  for the reason it targets, and the readonly type check fails tsc, so npm run 
+  build stays red until you fix it. The 163 other tests pass, and oxlint is
+  clean.
+
+  Issue: #1 arity
+  File: client.test.ts
+  What the tests require: Arity 0, -1 or 1.5, or one bad operation in an
+    otherwise valid list, gives an unexpected error with status 200. Arities 1
+    and 2 still pass.
+  Failing now: 4
+  ────────────────────────────────────────
+  Issue: #4 empty list
+  File: Calculator.test.tsx
+  What the tests require: [] shows text matching /no operations available/i,
+    with no selector, no submit button, no loading text and no API call.
+  Failing now: 1
+  ────────────────────────────────────────
+  Issue: #8 status
+  File: client.test.ts
+  What the tests require: A malformed 201 reports status: 201, for both
+    getOperations and calculate.
+  Failing now: 2
+  ────────────────────────────────────────
+  Issue: #8 status
+  File: client.test.ts
+  What the tests require: An empty 204 reports status: 204.
+  Failing now: 0
+  ────────────────────────────────────────
+  Issue: #2 prototype names
+  File: operationLabels.test.ts
+  What the tests require: toString, constructor, hasOwnProperty, valueOf and
+    __proto__ fall back to the raw name and generic operand labels, with arity
+    1 and 2.
+  Failing now: 7
+  ────────────────────────────────────────
+  Issue: readonly
+  File: operationLabels.test.ts
+  What the tests require: operandLabels returns readonly string[]
+    (compile-time check).
+  Failing now: tsc error
+
+  The two 204 tests already pass, because your readJson returns undefined for an
+  empty body and the status comes out right. They stay as regression tests, so
+  request() keeps that behaviour when you change it.
+
+  operationLabels.test.ts also covers what was missing before:
+  - every known name and its operand labels
+  - the raw-name fallback, which is case-sensitive
+  - generic labels for an unknown operation with arity 1, 2 or 3
+  - generic labels when a known operation arrives with an unexpected arity, so
+    the input count always follows the API
+
+  Two decisions the tests leave to you:
+  - Upper limit on arity: none is tested, so you can choose whether to cap it.
+    If you do, add a test for it.
+  - Retry on the empty state: the tests don't say whether to offer one.
+
+  The other fixes you accepted have no new tests, because they change code but
+  not behaviour, and the existing tests cover them:
+  - useId (#3)
+  - the div replacing the section
+  - exporting ParseError
+  - removing the dummy 0
+
+  Once you've done those, npm test and npm run build should both pass.
+
+✻ Brewed for 1m 11s · done 2:12 AM
+
+※ recap: You're building the Sezzle calculator frontend test-first, and the tests for the accepted review fixes are written, with 14 failing on purpose. Next: implement those fixes until npm test and npm run build both pass.
+
+❯ /export docs/ai-sessions/02-frontend.txt                                      
+  ⎿  Conversation exported to C:\Users\Santi\Documents\sezzle-calculator\fronten
+     d\docs\ai-sessions\02-frontend.txt

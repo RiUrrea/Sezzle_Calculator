@@ -94,6 +94,8 @@ Priorities: correctness, clarity, maintainability, tests. Time budget 2-4 hours.
 ### API client
 - `getOperations()` and `calculate(operation, operands)` return typed results.
 - 2xx bodies are validated with small hand-written type guards (no schema library); a body that fails the guard is an unexpected response.
+  - An operation's `arity` must be a positive integer (the UI builds one input per operand; `Array(n)` throws for negative/fractional n).
+  - `unexpected` errors carry the actual HTTP status (e.g. a malformed 201 reports 201, an empty 204 reports 204).
 - Failures throw `ApiError` with three distinct cases:
   - Backend error: response carries the error envelope -> HTTP status + `code` + `message`.
   - Network failure: `fetch` rejects.
@@ -105,30 +107,59 @@ Priorities: correctness, clarity, maintainability, tests. Time budget 2-4 hours.
 
 ### Input validation (client-side)
 - Inputs are `type="text"` with `inputMode="decimal"` (not `type="number"`, which hides partial input like `"1e"` as `""`).
-- Valid operand: trimmed, non-empty, plain decimal with optional exponent, finite. Rejects `""`, whitespace, `0x10`, `12abc`, `Infinity`, `NaN` (`JSON.stringify(Infinity)` would send `null`).
+- Valid operand: trimmed, non-empty, plain decimal with optional sign and exponent, finite. Accepts `.5`, `5.`, `+5`, `-2.5E-4`. Rejects `""`, whitespace, `0x10`, `12abc`, `Infinity`, `NaN` (`JSON.stringify(Infinity)` would send `null`).
+- `parseOperand` returns `{ ok: true, value }` or `{ ok: false, error }` with `ParseError` = `empty` | `invalid` | `not_finite` (e.g. `1e400`); each maps to its own field message.
+- All fields are validated on submit and all errors shown at once; the API is called only when every operand parses.
+- Underflow is accepted: `1e-400` parses as `0` (finite). Documented in the README.
 - Math errors (division by zero, negative sqrt, out of range) are left to the backend.
 
 ### Result display
 - Pure `formatResult(x)`: `Number(x.toPrecision(15))`, no `toLocaleString` (e.g. 0.30000000000000004 -> 0.3).
+  - If rounding overflows to Infinity (values near `Number.MAX_VALUE` round up past it), it falls back to the exact value: a finite result is never shown as "Infinity".
+  - Trade-off: integers above 15 digits display rounded (9007199254740993 -> 9007199254740990). Documented in the README.
 - The raw value is shown in a `title` attribute on the result.
 
 ### Operations and labels
 - The operation list and arity come from `GET /api/v1/operations`; the number of inputs follows arity.
-- A frontend label map gives display names and operand labels (power: base/exponent, divide: dividend/divisor, percentage: percent/of, others: a/b); unknown operations fall back to the raw name and generic labels. Backend unchanged.
+- A frontend label map gives display names and operand labels (power: Base/Exponent, divide: Dividend/Divisor, percentage: Percent/Of, add/subtract/multiply: a/b, sqrt: a); unknown operations fall back to the raw name and generic labels (`Operand 1`, `Operand 2`, …). Backend unchanged.
+  - Generic labels are also used when a known operation arrives with an arity that doesn't match its labels: the input count always follows the API.
+  - Lookups use `Object.hasOwn`, so names like `toString` or `constructor` fall back instead of hitting `Object.prototype`. Label arrays are `readonly`.
+- The first operation is selected by default. An empty operations list shows "No operations available." instead of a form.
 
 ### UI states and accessibility
 - `/operations` failure -> error message with a Retry button.
 - Changing operation or inputs clears the stale result/error.
 - Switching to a unary operation drops the second operand so it is never sent.
 - Submit disabled while loading; responses from superseded requests are ignored.
+  - Mechanism: a request counter in a `useRef`. Each submit takes a new id; any input or operation change bumps the counter (superseding the in-flight request), re-enables submit and clears the result/error. A response or error whose id no longer matches is dropped. No `AbortSignal`.
+  - Inputs stay editable while a request is pending.
 - Real `<form onSubmit>` with a `type="submit"` button (Enter submits for free).
-- Result in an `aria-live="polite"` region; errors use `role="alert"`; field errors via `aria-invalid` + `aria-describedby`; visible focus; responsive layout.
+- Result in an always-rendered `role="status"` region (`aria-live="polite"`, `aria-label="Result"`); errors use `role="alert"`; field errors via `aria-invalid` + `aria-describedby`; visible focus; responsive layout.
+- Element ids are prefixed with React `useId()`, so several instances never collide.
+- A non-`ApiError` failure shows a generic message; internal error text is never displayed.
+
+### Styling
+- Plain CSS in `src/index.css`, written by the AI (see How we work). Styles the existing class names (`calculator`, `field`, `field-error`, `error`, `result`) and native elements scoped under `.calculator`.
+- Color tokens on `:root` with a dark set under `prefers-color-scheme: dark`; contrast checked to WCAG AA (text >= 4.5:1, borders/focus >= 3:1) in both modes.
+- 44px minimum touch targets, `:focus-visible` ring, distinct invalid/error/disabled styles, `prefers-reduced-motion` and `forced-colors` support.
+
+### Possible improvements (README, not implemented)
+- Split `Calculator` into hooks (`useOperations`, `useCalculation`) or model the request as a discriminated union.
+- Focus management: move focus to the first invalid field on submit, and after Retry; announce loading in a live region.
+- `noUncheckedIndexedAccess` in tsconfig; `ApiError` as a discriminated union (`code` guaranteed for `backend`).
+- Request timeout (`AbortSignal.timeout`), `Accept: application/json` header, logging of unexpected responses.
+- A secondary style for the Retry button, and a visible "Result" caption.
 
 ### Testing
 - API client tested once, with a mocked `fetch` (`vi.stubGlobal` / `vi.spyOn`): request shape, success, the three error cases, malformed JSON.
 - Components tested with the API client module mocked (`vi.mock`), so each layer is tested once.
 - Pure helpers (parser, formatter, labels) unit-tested directly.
 - No extra mocking library.
+- Tests that need no DOM (`src/lib`, `src/api`) run in Vitest's `node` environment; component tests use jsdom. Vitest globals are off (explicit imports).
+- `npm run build` runs `tsc -b`, which also type-checks the test files (including `expectTypeOf` compile-time checks).
+
+### Code comments
+- Doc comments on exported functions, types and components; short inline comments only where a decision isn't obvious (stale-request counter, type guards, 15-digit formatting and its Infinity fallback).
 
 ## Status
 - [ ] Backend

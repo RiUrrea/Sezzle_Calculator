@@ -13,8 +13,14 @@ const FIELD_ERROR_MESSAGES: Record<ParseError, string> = {
   not_finite: 'This number is too large.',
 }
 
+// Fallback for anything that isn't an ApiError, so internal error text is never shown.
 const GENERIC_ERROR_MESSAGE = 'Something went wrong. Please try again.'
 
+/**
+ * Calculator form. Loads the operations from the API (with Retry on failure),
+ * renders one input per operand, validates input client-side, and shows the
+ * formatted result or the error message returned by the API client.
+ */
 export function Calculator() {
   const [operations, setOperations] = useState<Operation[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -25,9 +31,15 @@ export function Calculator() {
   const [result, setResult] = useState<number | null>(null)
   const [calcError, setCalcError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
+  // Id of the newest calculation request. Every submit and every edit bumps it,
+  // so a response whose id no longer matches is stale and gets ignored. A ref,
+  // not state: it must not trigger renders and must be current inside awaits.
   const latestRequest = useRef(0)
+  // Unique id prefix so label/aria-describedby links work with several instances.
   const idPrefix = useId()
 
+  // Bumping loadAttempt (Retry) re-runs this effect. `active` drops the
+  // response if the effect was cleaned up first (unmount, StrictMode re-run).
   useEffect(() => {
     let active = true
     getOperations().then(
@@ -54,6 +66,9 @@ export function Calculator() {
     setLoadAttempt((n) => n + 1)
   }
 
+  // Called on any input or operation change: the in-flight request (if any) no
+  // longer matches the form, so invalidate it, re-enable submit, and clear the
+  // stale result or error.
   function supersedeRequest() {
     latestRequest.current++
     setPending(false)
@@ -65,6 +80,8 @@ export function Calculator() {
     const op = operations?.find((o) => o.name === name)
     if (!op) return
     setSelected(name)
+    // Resize to the new arity: keeps leading values, drops extras (binary -> sqrt
+    // never sends the second operand), and pads new inputs with ''.
     setValues((prev) => Array.from({ length: op.arity }, (_, i) => prev[i] ?? ''))
     setFieldErrors([])
     supersedeRequest()
@@ -80,6 +97,8 @@ export function Calculator() {
     event.preventDefault()
     if (pending) return
 
+    // Validate every field at once so all errors are shown together; the API
+    // is only called when all operands parse.
     const operands: number[] = []
     const errors: (string | null)[] = []
     for (const value of values) {
@@ -99,6 +118,8 @@ export function Calculator() {
     setResult(null)
     setCalcError(null)
 
+    // Each branch checks the id: if the form changed while awaiting, this
+    // request was superseded and must not touch the UI.
     try {
       const response = await calculate(selected, operands)
       if (requestId === latestRequest.current) {
@@ -192,6 +213,8 @@ export function Calculator() {
         </button>
       </form>
 
+      {/* Always rendered (empty until there is a result) so screen readers
+          are already tracking the live region when the value appears. */}
       <div role="status" aria-label="Result" aria-live="polite" className="result">
         {result !== null && <span title={String(result)}>{formatResult(result)}</span>}
       </div>
