@@ -1,3 +1,7 @@
+// Command server runs the calculator HTTP API.
+//
+// It listens on the port given by the PORT environment variable (default
+// 8080), logs JSON to stdout, and shuts down gracefully on SIGINT or SIGTERM.
 package main
 
 import (
@@ -21,6 +25,9 @@ func main() {
 	}
 }
 
+// run starts the server and blocks until it fails (e.g. the port is in use)
+// or a shutdown signal arrives. Keeping this out of main means every exit goes
+// through one os.Exit, after all deferred calls have run.
 func run(logger *slog.Logger) error {
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -39,6 +46,8 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Buffered so the goroutine can always send and exit, even if run has
+	// already returned.
 	serverErr := make(chan error, 1)
 	go func() {
 		logger.Info("server starting", "addr", srv.Addr)
@@ -49,6 +58,8 @@ func run(logger *slog.Logger) error {
 	case err := <-serverErr:
 		return err
 	case <-ctx.Done():
+		// Restore default signal handling: a second Ctrl+C during a slow
+		// shutdown kills the process immediately.
 		stop()
 	}
 
@@ -58,6 +69,8 @@ func run(logger *slog.Logger) error {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return err
 	}
+	// Wait for ListenAndServe to return; after Shutdown it returns
+	// ErrServerClosed, which is the expected outcome.
 	if err := <-serverErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

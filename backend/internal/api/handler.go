@@ -1,3 +1,9 @@
+// Package api exposes the calculator over HTTP as a JSON REST API.
+//
+// Every response, including errors, 404 and 405, is JSON. Errors use the
+// envelope {"error": {"code": "...", "message": "..."}}, where code is one of
+// the Code* constants and message is written for end users. Domain error
+// messages are logged, never returned to the client.
 package api
 
 import (
@@ -12,8 +18,14 @@ import (
 	"github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculator"
 )
 
+// maxBodyBytes limits request bodies. A valid calculate request is under 100
+// bytes; 16 KiB leaves ample room while bounding decoding work.
 const maxBodyBytes = 16 << 10
 
+// Error codes returned in the "code" field of error responses.
+//
+// These values are a public API contract: clients branch on them. Never
+// rename or reuse a value; add a new code instead.
 const (
 	CodeInvalidJSON         = "invalid_json"
 	CodeUnknownOperation    = "unknown_operation"
@@ -41,12 +53,23 @@ type route struct {
 	handler func(*handler, http.ResponseWriter, *http.Request)
 }
 
+// routes is the single source of truth for both mux registration and the
+// allowed-methods map the catch-all uses to answer 405, so the two cannot
+// drift apart.
 var routes = []route{
 	{http.MethodPost, "/api/v1/calculate", (*handler).calculate},
 	{http.MethodGet, "/api/v1/operations", (*handler).operations},
 	{http.MethodGet, healthPath, (*handler).health},
 }
 
+// calculateRequest uses pointers so missing and null values can be rejected
+// instead of silently becoming zero values:
+//   - Operation is a pointer because a missing string decodes as "", which
+//     would be indistinguishable from an explicit empty name.
+//   - Operands needs no outer pointer: missing or null decodes to a nil slice,
+//     while [] decodes to a non-nil empty slice.
+//   - Operand elements are pointers because encoding/json decodes a null
+//     element as 0, turning [1, null] into [1, 0].
 type calculateRequest struct {
 	Operation *string    `json:"operation"`
 	Operands  []*float64 `json:"operands"`
@@ -77,10 +100,20 @@ type errorDetail struct {
 }
 
 type handler struct {
-	logger         *slog.Logger
+	logger *slog.Logger
+	// allowedMethods maps each known path to its methods; built from routes.
 	allowedMethods map[string][]string
 }
 
+// NewHandler returns an http.Handler serving:
+//
+//	POST /api/v1/calculate   apply an operation
+//	GET  /api/v1/operations  list supported operations and their arity
+//	GET  /healthz            health check
+//
+// Unknown paths get a JSON 404; known paths with the wrong method get a JSON
+// 405 with an Allow header. Requests are logged and panics recovered as a
+// JSON 500. The handler holds no mutable state and is safe for concurrent use.
 func NewHandler(logger *slog.Logger) http.Handler {
 	h := &handler{logger: logger, allowedMethods: make(map[string][]string)}
 
@@ -88,15 +121,22 @@ func NewHandler(logger *slog.Logger) http.Handler {
 	for _, rt := range routes {
 		mux.HandleFunc(rt.method+" "+rt.path, func(w http.ResponseWriter, r *http.Request) { rt.handler(h, w, r) })
 		h.allowedMethods[rt.path] = append(h.allowedMethods[rt.path], rt.method)
+		// The mux serves HEAD for GET patterns, so Allow must list it too.
 		if rt.method == http.MethodGet {
 			h.allowedMethods[rt.path] = append(h.allowedMethods[rt.path], http.MethodHead)
 		}
 	}
+	// A catch-all matches every request, which disables the mux's built-in
+	// (plain-text) 405, so the catch-all answers both 404 and 405 itself.
 	mux.HandleFunc("/", h.notFoundOrMethodNotAllowed)
 
 	return h.withMiddleware(mux)
 }
 
+// withMiddleware wraps next with request logging and panic recovery.
+// Order matters: logging must be outermost so that a panicking request is
+// still logged, with the 500 that recovery wrote. Tests reach this through
+// export_test.go to inject a panicking handler.
 func (h *handler) withMiddleware(next http.Handler) http.Handler {
 	return h.logRequests(h.recoverPanics(next))
 }
@@ -132,6 +172,9 @@ func (h *handler) decodeCalculateRequest(w http.ResponseWriter, r *http.Request)
 		h.rejectBody(w, r, err)
 		return "", nil, false
 	}
+	// Decode stops after the first JSON value, so a second Decode must hit EOF
+	// to reject trailing data like `{...} {}` or `{...}garbage`. It can also
+	// hit the body limit, which rejectBody reports as 413.
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		if err == nil {
 			err = errors.New("unexpected data after the JSON object")
@@ -155,6 +198,8 @@ func (h *handler) decodeCalculateRequest(w http.ResponseWriter, r *http.Request)
 	return *req.Operation, operands, true
 }
 
+// rejectBody answers 413 if err comes from the body limit and 400
+// invalid_json otherwise. err is logged, never sent to the client.
 func (h *handler) rejectBody(w http.ResponseWriter, r *http.Request, err error) {
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
@@ -188,6 +233,9 @@ func (h *handler) notFoundOrMethodNotAllowed(w http.ResponseWriter, r *http.Requ
 	writeError(w, http.StatusNotFound, CodeNotFound, "The requested resource was not found.")
 }
 
+// mapError is the single mapping from domain errors to HTTP status, error code
+// and user-facing message. Matching uses errors.Is because the domain wraps
+// its sentinels with context. Anything unrecognized is a bug and maps to 500.
 func mapError(err error) (status int, code, message string) {
 	switch {
 	case errors.Is(err, calculator.ErrUnknownOperation):
@@ -209,6 +257,9 @@ func mapError(err error) (status int, code, message string) {
 	}
 }
 
+// writeJSON writes body as JSON with the given status. The encode error is
+// ignored: the status is already sent, and every response type marshals
+// (the domain guarantees finite results, so no NaN or ±Inf).
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -219,6 +270,9 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, errorResponse{Error: errorDetail{Code: code, Message: message}})
 }
 
+// statusRecorder captures the response status for logging. It starts at 200
+// because a handler that writes a body without calling WriteHeader gets an
+// implicit 200.
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
@@ -239,6 +293,8 @@ func (h *handler) logRequests(next http.Handler) http.Handler {
 	})
 }
 
+// requestLogLevel logs server errors at Error and health checks at Debug, so
+// Docker's periodic HEALTHCHECK does not flood the logs.
 func requestLogLevel(path string, status int) slog.Level {
 	switch {
 	case status >= http.StatusInternalServerError:
@@ -257,6 +313,8 @@ func (h *handler) recoverPanics(next http.Handler) http.Handler {
 			if v == nil {
 				return
 			}
+			// ErrAbortHandler is net/http's deliberate signal to abort the
+			// response, not a bug: let the server handle it.
 			if v == http.ErrAbortHandler {
 				panic(v)
 			}
