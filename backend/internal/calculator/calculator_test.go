@@ -182,6 +182,39 @@ func TestCalculate_NonFiniteOperands(t *testing.T) {
 	})
 }
 
+// Results are normalized so that negative zero is returned as +0:
+// encoding/json would otherwise render it as "result": -0. A plain == check
+// cannot tell the two apart (-0 == 0 is true), so the sign bit is checked.
+func TestCalculate_NegativeZeroIsNormalized(t *testing.T) {
+	negZero := math.Copysign(0, -1)
+	cases := []struct {
+		name      string
+		operation string
+		operands  []float64
+	}{
+		{name: "multiply negative by zero", operation: "multiply", operands: []float64{-1, 0}},
+		{name: "multiply underflow to negative zero", operation: "multiply", operands: []float64{-1e-200, 1e-200}},
+		{name: "sqrt of negative zero", operation: "sqrt", operands: []float64{negZero}},
+		{name: "add negative zeros", operation: "add", operands: []float64{negZero, negZero}},
+		{name: "subtract zero from negative zero", operation: "subtract", operands: []float64{negZero, 0}},
+		{name: "divide zero by negative", operation: "divide", operands: []float64{0, -5}},
+		{name: "power negative zero to odd exponent", operation: "power", operands: []float64{negZero, 3}},
+		{name: "percentage negative of zero", operation: "percentage", operands: []float64{-10, 0}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := calculator.Calculate(tc.operation, tc.operands)
+			if err != nil {
+				t.Fatalf("Calculate(%q, %v) unexpected error: %v", tc.operation, tc.operands, err)
+			}
+			if got != 0 || math.Signbit(got) {
+				t.Errorf("Calculate(%q, %v) = %v (signbit %v), want +0", tc.operation, tc.operands, got, math.Signbit(got))
+			}
+		})
+	}
+}
+
 // Order of checks: unknown operation, operand count, invalid operand, math
 // errors, central result check.
 func TestCalculate_CheckPrecedence(t *testing.T) {
