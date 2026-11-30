@@ -162,6 +162,6 @@ Priorities: correctness, clarity, maintainability, tests. Time budget 2-4 hours.
 - Doc comments on exported functions, types and components; short inline comments only where a decision isn't obvious (stale-request counter, type guards, 15-digit formatting and its Infinity fallback).
 
 ## Status
-- [ ] Backend
-- [ ] Frontend
+- [x] Backend
+- [x] Frontend
 - [ ] Docker, README, PROMPTS.md

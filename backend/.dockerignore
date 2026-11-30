@@ -1,0 +1,9 @@
+# Only go.mod, cmd/ and internal/ are needed to build.
+.git
+Dockerfile
+.dockerignore
+*.md
+*.out
+coverage*
+bin/
+dist/
