@@ -56,11 +56,13 @@ Priorities: correctness, clarity, maintainability, tests. Time budget 2-4 hours.
 - One central check after every operation rejects non-finite results (also needed because `encoding/json` cannot marshal NaN/Inf):
   - ±Inf -> 422 `result_out_of_range`
   - NaN -> 422 `undefined_result`
+- Negative zero results are normalized to +0 in the central result check (`encoding/json` would otherwise emit `"result": -0`).
 - No decimals: Go has no built-in decimal type, `math/big` lacks clean sqrt/power, and a decimal library is a dependency not justified here. README explains this.
 
 ### Errors
 - Envelope: `{"error": {"code": "<code>", "message": "..."}}`. Codes are named constants and part of the public API; tests assert on the code, not just the status.
 - Domain exports sentinel errors (checked with `errors.Is`); `internal/api` holds a single error -> (HTTP status, code) mapping table. The domain never knows HTTP status codes.
+- Domain error messages (`err.Error()`, including wrapped context like operand indexes) are NOT user-facing: they are for logs and debugging. `internal/api` maps each sentinel to its own error code and user-facing message, and never passes `err.Error()` to the client.
 - 400: malformed request (invalid JSON, unknown fields, trailing data, unknown operation, wrong number of operands, non-finite operand).
 - 413: body exceeds the limit (`http.MaxBytesReader`).
 - 422: valid request, mathematically undefined (division by zero, negative sqrt, non-finite result).

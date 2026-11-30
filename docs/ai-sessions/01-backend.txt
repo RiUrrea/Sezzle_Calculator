@@ -1,0 +1,2429 @@
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   ~\Documents\sezzle-calculator\backend
+
+
+> do you already readed Claude.md file?                                         
+
+● Yes, I've read it. Here's what I'm working from:
+
+  The project: A Sezzle take-home. It's a calculator with a React + TypeScript
+  (Vite) frontend and a Go REST microservice backend. It needs add, subtract,
+  multiply, divide, power, square root and percentage. The priorities are
+  correctness, clarity, maintainability and tests, in a 2–4 hour budget.
+
+  My role (AI-assisted TDD):
+  - You write all production code: the Go domain logic and handlers, and the
+    React components and API client.
+  - I can challenge your designs, write tests from your spec, explain Go/TS
+    concepts, review your code, and generate boilerplate (scaffolding, Docker,
+    CI, README drafts).
+  - I won't touch production code unless you explicitly ask. If you're stuck,
+    I'll give hints or explain the concept before offering a solution.
+  - I won't weaken tests to make them pass.
+  - I won't commit or push. You review and commit every change.
+
+  Conventions:
+  - Idiomatic Go with the standard library only (unless a dependency is clearly
+    justified), small packages, explicit error handling and table-driven tests.
+  - Domain logic stays separate from HTTP.
+  - Errors come back as JSON with a stable error code.
+
+  Current status: Nothing on the checklist is done yet. The latest commit only
+  initializes the Go module in backend/.
+
+  Where do you want to start? A natural first step is to decide the backend
+  domain API together, for example how Divide and Sqrt report errors. Then I can
+  write the table-driven tests for you to implement against.
+
+✻ Worked for 6s · done Sunday 10:46 PM
+
+> This is my design for the backend:                                            
+                                                                                
+  - A single endpoint POST /api/v1/calculate that receives {"operation":        
+  "divide", "operands": [10, 2]} and returns {"operation": "divide",            
+  "operands": [10, 2], "result": 5}.                                            
+  - GET /api/v1/operations to list the supported operations, so the frontend    
+  doesn't hardcode them.                                                        
+  - GET /healthz for health checks (useful for Docker).                         
+  - Errors returned as {"error": {"code": "division_by_zero", "message":        
+  "..."}}, with 400 for malformed requests (invalid JSON, unknown operation,    
+  wrong number of operands) and 422 for valid requests that are mathematically  
+  undefined (division by zero, square root of a negative number, overflow).     
+  - Operations: add, subtract, multiply, divide, power, sqrt, percentage.       
+  - Structure: internal/calculator for the domain logic with no HTTP knowledge, 
+  internal/api for handlers, cmd/server for main.go.                            
+  - Standard library only (net/http with Go 1.22+ routing), no frameworks.      
+                                                                                
+  Challenge this design as a senior Go engineer: what would you change and why? 
+  Consider API design, error handling, number precision and testability. I      
+  come from C#/.NET, so when a Go concept differs from .NET, briefly explain    
+  the difference. Don't write any code yet.                                     
+
+● Overall the design is solid. The single endpoint, the internal/ layout and the
+  400/422 split are all defensible choices. Most of what I'd change is about
+  details the design doesn't define yet, and those details are where the bugs
+  will come from.
+
+  ---
+
+  1. API design
+
+  Keep the single POST /calculate endpoint. Having one endpoint per operation
+  (/calculate/divide) is more REST-like, but a calculator is really an RPC call.
+  One endpoint plus /operations keeps the frontend generic.
+
+  Make /operations the single source of truth, and include arity. It shouldn't
+  just return names. Return something like {name, arity} (and maybe a
+  description). Then:
+  - The frontend knows sqrt takes 1 operand and divide takes 2, without
+    hardcoding it.
+  - The backend's validation ("wrong number of operands") reads the same 
+    registry. The list and the validation can't drift apart.
+
+  Settle arity explicitly. Should add accept [1, 2, 3, 4]? A positional array
+  invites that question. I'd use a fixed arity per operation (binary, or unary
+  for sqrt) unless you want variadic add/multiply on purpose. Pick one and write
+  it down.
+
+  Define percentage now. It's the most ambiguous operation. percentage [a, b]
+  could mean:
+  - a% of b: a * b / 100
+  - a is what % of b: a / b * 100, which can also divide by zero
+  - unary a / 100, which is what a calculator's % key usually does
+
+  Whichever you pick, document the operand order. The same goes for power:
+  [base, exponent].
+
+  Echoing the request in the response is fine. It helps a frontend history view.
+  Just know that 0.1 echoes back as 0.1, but computed results will show float
+  artifacts (see §3).
+
+  ---
+
+  2. Error handling
+
+  The 400/422 split is good, so keep it. It reads as "your request is malformed"
+  vs "your request is fine, but the math is undefined", which is a clear
+  contract. Some people send everything to 422, but your version is easier to
+  explain in a review.
+
+  Cover the status codes you haven't listed yet, all with the same JSON
+  envelope:
+
+  ┌──────────────────┬────────┬─────────────────────────────────────────────┐
+  │       Case       │ Status │                    Notes                    │
+  ├──────────────────┼────────┼─────────────────────────────────────────────┤
+  │                  │        │ Wrap the body with http.MaxBytesReader.     │
+  │ Body too large   │ 413    │ Without it, anyone can stream an unbounded  │
+  │                  │        │ body.                                       │
+  ├──────────────────┼────────┼─────────────────────────────────────────────┤
+  │ Unknown route    │ 404    │ The Go 1.22 mux replies with plain text,    │
+  │                  │        │ not your JSON.                              │
+  ├──────────────────┼────────┼─────────────────────────────────────────────┤
+  │ Wrong method     │        │ Same problem: the mux's built-in reply is   │
+  │ (GET /calculate) │ 405    │ plain text. Decide whether you care, and if │
+  │                  │        │  so add a catch-all.                        │
+  ├──────────────────┼────────┼─────────────────────────────────────────────┤
+  │ Panic / bug      │ 500    │ Code internal_error, never leak details     │
+  └──────────────────┴────────┴─────────────────────────────────────────────┘
+
+  Strict JSON decoding is something you have to opt into. By default,
+  encoding/json:
+  - silently ignores unknown fields ({"operation":"add","operandz":[1,2]} comes
+    through with empty operands). Use DisallowUnknownFields() if you want a 400
+    instead.
+  - accepts trailing junk after the first object, unless you check that a second
+    Decode returns io.EOF.
+  - treats a missing value, null and [] the same way for operands: you get a
+    nil/empty slice. Your arity check covers this, but write a test for it.
+
+  Error codes should be named constants, e.g. invalid_json, unknown_operation,
+  invalid_operand_count, division_by_zero, negative_sqrt, result_out_of_range,
+  internal_error. Treat them as a public API: renaming one is a breaking change.
+  Your API tests should assert on the code, not just the status.
+
+  Domain errors: use sentinel errors, and keep HTTP knowledge out of the domain.
+
+  ▎ .NET → Go: Go has no exceptions for expected failures. A function returns 
+  ▎ (float64, error) and the caller checks it right away. Instead of catch 
+  ▎ (DivideByZeroException), you compare with errors.Is(err, 
+  ▎ calculator.ErrDivisionByZero). errors.Is is roughly "catch by identity", and
+  ▎ errors.As is roughly "catch by type with pattern matching". panic exists, 
+  ▎ but it's for programmer bugs, not for validation.
+
+  I'd have internal/calculator export ErrDivisionByZero, ErrNegativeSqrt and so
+  on, and keep a single mapping table in internal/api from error → (status,
+  code). The domain never knows the number 422. Adding an operation then means a
+  domain change plus one row in that table.
+
+  ---
+
+  3. Number precision: the biggest gap in the design
+
+  Go decodes JSON numbers into float64 by default, so you get IEEE-754
+  semantics:
+
+  - 0.1 + 0.2 → 0.30000000000000004. That's correct for float64, but users will
+    report it as a bug.
+  - encoding/json refuses to marshal NaN and ±Inf. json.Marshal(math.Inf(1))
+    returns an error. If you don't check every result, 1e308 * 10 turns into a
+    500 or a truncated response instead of your 422. This is the most important
+    point in this review.
+  - math.Pow has its own edge cases: Pow(-8, 1.0/3) is NaN, Pow(0, -1) is +Inf,
+    Pow(0, 0) is 1. Each one needs a deliberate decision and a test.
+  - An input like 1e400 fails during decoding, so it comes out as a 400, not
+    a 422. That's fine, just test it.
+  - Integers above 2^53 lose precision. JavaScript has the exact same limit, so
+    the frontend and backend at least agree.
+
+  Options:
+  1. float64, and reject non-finite results (recommended). After each operation,
+     check math.IsNaN/math.IsInf and map to result_out_of_range or
+     undefined_result (422). Document that results are IEEE-754. Display
+     rounding belongs in the frontend, not the API.
+  2. math/big (big.Float or big.Rat, still the standard library). It's exact for
+     + − × ÷, but has no clean sqrt/power for Rat. That's a lot of complexity
+     for a take-home.
+  3. A decimal library like shopspring/decimal. That's a dependency, and
+     CLAUDE.md asks for clear justification.
+
+  ▎ .NET → Go: Go has no decimal type. C#'s decimal would make 0.1 + 0.2 == 0.3,
+  ▎ and Go can't do that without a library. Say this explicitly in the README: 
+  ▎ it shows you considered it.
+
+  Put the finite-result check in one place: a wrapper in the domain that runs
+  after every operation. Don't repeat it in each function.
+
+  ---
+
+  4. Testability and structure
+
+  Domain: model operations as a registry, e.g. a map from name to {arity, 
+  func([]float64) (float64, error)}. Then you get:
+  - table-driven tests over pure functions with no HTTP involved,
+  - /operations and arity validation from the same data (§1).
+
+  Handlers: have internal/api expose a constructor that returns an http.Handler
+  with the routes already registered. Tests then call handler.ServeHTTP with
+  httptest.NewRecorder(). That covers routing, decoding and error mapping, with
+  no port and no running server.
+
+  ▎ .NET → Go: this does what WebApplicationFactory/TestServer does, but it's 
+  ▎ just a function call. There's no host to build.
+
+  Don't create an ICalculator interface up front.
+
+  ▎ .NET → Go: interfaces are satisfied implicitly: a type never declares 
+  ▎ "implements X". The idiom is "accept interfaces, return structs", and the 
+  ▎ consumer defines the interface, only when it needs one. There's also no DI 
+  ▎ container. You wire dependencies by hand in main.go, which in Go is just a 
+  ▎ few lines and perfectly normal.
+
+  The domain is pure and fast, so handler tests can use the real calculator. You
+  don't need mocks.
+
+  internal/ is enforced by the compiler: nothing outside the module can import
+  it. It's similar to C# internal, except the boundary is the directory tree
+  instead of the assembly.
+
+  ---
+
+  5. Operational details that are easy to miss
+
+  - Server timeouts: http.ListenAndServe has no timeouts. Build an http.Server
+    and at least set ReadHeaderTimeout. Reviewers look for this.
+  - Graceful shutdown: catch the signal and call server.Shutdown(ctx). It's a
+    few lines and makes Docker stops clean.
+  - CORS: you can avoid it completely. In dev, use Vite's proxy; in Docker, have
+    nginx serve the frontend and proxy /api from the same origin. That's
+    simpler and more secure than CORS middleware.
+  - Logging: use log/slog (standard library, structured), with a small
+    middleware that logs method, path, status and duration.
+  - Config: read PORT from the environment with a default.
+
+  ---
+
+  Summary of changes
+
+  1. /operations returns arity, and the same registry drives validation.
+  2. Fixed arity per operation, documented operand order, and a defined 
+     percentage semantic.
+  3. Reject NaN/±Inf results in one place, or encoding/json will turn them into
+     500s.
+  4. Sentinel errors in the domain, one error→HTTP mapping table in the API
+     layer.
+  5. JSON envelope also for 404/405/413/500, a size limit on the body, strict
+     decoding.
+  6. The API package exposes an http.Handler so tests can use httptest. No
+     speculative interfaces.
+  7. Server timeouts, graceful shutdown, slog, and a same-origin proxy instead
+     of CORS.
+
+  Three decisions only you can make:
+  1. What does percentage mean?
+  2. Fixed or variadic arity for add/multiply?
+  3. float64 + IEEE semantics (my recommendation), or exact decimals?
+
+  Once you've answered those, I'll write the table-driven domain tests from your
+  spec so you can implement against them.
+
+✻ Worked for 55s · done Sunday 10:50 PM
+
+> Thanks, good review. My decisions:                                            
+                                                                                
+  1. percentage means "a percent of b": [a, b] -> a * b / 100. For example [15, 
+  200] = 30. No division involved.                                              
+  2. Fixed arity: every operation is binary except sqrt, which is unary.        
+  Operand order: [base, exponent] for power, [dividend, divisor] for divide.    
+  3. float64 with IEEE-754 semantics. After every operation, one central check  
+  rejects non-finite results with 422: result_out_of_range for ±Inf and         
+  undefined_result for NaN. I'll explain in the README why I didn't use         
+  decimals.                                                                     
+                                                                                
+  I accept: arity in /operations from the same registry used for validation,    
+  sentinel errors in the domain with a single error->HTTP mapping table in      
+  internal/api, MaxBytesReader with 413, strict decoding (DisallowUnknownFields 
+  and rejecting trailing data), error codes as constants, an http.Handler       
+  constructor for httptest, server timeouts, graceful shutdown, slog, PORT from 
+  env, and the Vite/nginx same-origin proxy instead of CORS.                    
+                                                                                
+  One change: I'll return a JSON 404 through a catch-all route, but I'll leave  
+  405 with the default net/http response and document it as a conscious         
+  tradeoff. Intercepting 405 adds router complexity that this assignment        
+  doesn't need.                                                                 
+                                                                                
+  Add a "Design decisions" section to CLAUDE.md summarizing all of this. Don't  
+  write any production code.                                                    
+
+  Read 1 file (ctrl+o to expand)
+
+● Update(~\Documents\sezzle-calculator\CLAUDE.md)
+  ⎿  Added 50 lines
+      22  - Domain logic separated from HTTP so it can be tested on its o
+          wn
+      23  - Errors returned as JSON with a stable error code
+      24 
+      25 +## Design decisions                                            
+      26 +                                                               
+      27 +### Backend layout                                             
+      28 +- `cmd/server` (main.go: wiring, config, server lifecycle), `in
+         +ternal/calculator` (domain, no HTTP knowledge), `internal/api` 
+         +(handlers, error mapping).                                     
+      29 +- Standard library only; `net/http` with Go 1.22+ method/path r
+         +outing, no frameworks.                                         
+      30 +- No DI container and no speculative interfaces; dependencies a
+         +re wired by hand in main.go.                                   
+      31 +                                                               
+      32 +### Endpoints                                                  
+      33 +- `POST /api/v1/calculate`: request `{"operation": "divide", "o
+         +perands": [10, 2]}`, response `{"operation": "divide", "operand
+         +s": [10, 2], "result": 5}`.                                    
+      34 +- `GET /api/v1/operations`: lists supported operations with the
+         +ir arity, so the frontend doesn't hardcode them.               
+      35 +- `GET /healthz`: health check (Docker).                       
+      36 +- Unknown routes: JSON 404 via a catch-all route.              
+      37 +- Wrong method on a known path: left to default net/http behavi
+         +or (not intercepted), documented as a conscious tradeoff to avo
+         +id router complexity. NOTE: with a catch-all `/` registered, th
+         +e Go 1.22 mux no longer returns 405 (a pattern always matches),
+         + so these requests reach the catch-all and get the JSON 404. Pi
+         +n the actual behavior with a test and document it accordingly. 
+      38 +                                                               
+      39 +### Operations                                                 
+      40 +- Single registry (name -> arity + function) is the source of t
+         +ruth for both `/operations` and operand-count validation.      
+      41 +- Fixed arity: all operations are binary except `sqrt` (unary).
+      42 +- Operand order:                                               
+      43 +  - `subtract`: [minuend, subtrahend]                          
+      44 +  - `divide`: [dividend, divisor]                              
+      45 +  - `power`: [base, exponent]                                  
+      46 +  - `percentage`: [a, b] -> a percent of b = `a * b / 100` (e.g
+         +. [15, 200] = 30); no division involved.                       
+      47 +                                                               
+      48 +### Number precision                                           
+      49 +- `float64` with IEEE-754 semantics (e.g. 0.1 + 0.2 = 0.3000000
+         +0000000004); display rounding is a frontend concern.           
+      50 +- One central check after every operation rejects non-finite re
+         +sults (also needed because `encoding/json` cannot marshal NaN/I
+         +nf):                                                           
+      51 +  - ±Inf -> 422 `result_out_of_range`                          
+      52 +  - NaN -> 422 `undefined_result`                              
+      53 +- No decimals: Go has no built-in decimal type, `math/big` lack
+         +s clean sqrt/power, and a decimal library is a dependency not j
+         +ustified here. README explains this.                           
+      54 +                                                               
+      55 +### Errors                                                     
+      56 +- Envelope: `{"error": {"code": "<code>", "message": "..."}}`. 
+         +Codes are named constants and part of the public API; tests ass
+         +ert on the code, not just the status.                          
+      57 +- Domain exports sentinel errors (checked with `errors.Is`); `i
+         +nternal/api` holds a single error -> (HTTP status, code) mappin
+         +g table. The domain never knows HTTP status codes.             
+      58 +- 400: malformed request (invalid JSON, unknown fields, trailin
+         +g data, unknown operation, wrong number of operands).          
+      59 +- 413: body exceeds the limit (`http.MaxBytesReader`).         
+      60 +- 422: valid request, mathematically undefined (division by zer
+         +o, negative sqrt, non-finite result).                          
+      61 +- 404: unknown route (JSON, via catch-all).                    
+      62 +- 500: `internal_error`, no internal details leaked.           
+      63 +- Strict decoding: `DisallowUnknownFields()` and reject trailin
+         +g data after the JSON object.                                  
+      64 +                                                               
+      65 +### Testability                                                
+      66 +- Domain: pure functions, table-driven tests, no HTTP.         
+      67 +- API: a constructor returns an `http.Handler` with routes regi
+         +stered; tests use `httptest.NewRecorder()` with the real calcul
+         +ator (no mocks needed).                                        
+      68 +                                                               
+      69 +### Operational                                                
+      70 +- `http.Server` with timeouts (at least `ReadHeaderTimeout`), g
+         +raceful shutdown on SIGINT/SIGTERM via `Shutdown(ctx)`.        
+      71 +- Structured logging with `log/slog` (request logging middlewar
+         +e: method, path, status, duration).                            
+      72 +- `PORT` read from env with a default.                         
+      73 +- No CORS: Vite dev proxy in development, nginx same-origin pro
+         +xy for `/api` in Docker.                                       
+      74 +                                                               
+      75  ## Status
+      76  - [ ] Backend
+      77  - [ ] Frontend
+
+● I added a "Design decisions" section to CLAUDE.md with all your choices. I
+  wrote no production code and committed nothing.
+
+  One thing to check before you rely on the 405 decision: I believe your
+  catch-all route stops the default 405 from ever being sent. As I understand Go
+  1.22's router, it only replies 405 when no pattern matches the request. A
+  catch-all on / matches every path and method. So GET /api/v1/calculate would
+  probably go to your catch-all and get a JSON 404, not the default 405.
+
+  I haven't confirmed this with a test, but if it's right, "leave 405 as the
+  default" doesn't hold. In the file I wrote the decision as you stated it, plus
+  a note to pin the real behavior with a test. Two ways to settle it:
+  - Accept the 404: document "wrong method returns 404" instead of 405. This
+    needs no extra code.
+  - Handle it in the catch-all: check whether the path is a known route and
+    return a JSON 405 if it is. That's the router complexity you wanted to
+    avoid.
+
+  One small addition: I wrote down the operand order for subtract as [minuend, 
+  subtrahend]. You didn't state it, but it follows the same pattern as divide.
+  Edit it if you meant something else.
+
+  When you're ready, I'll write the table-driven tests for internal/calculator
+  from this spec. They'll cover every operation, the arity rules, the error
+  cases, and the NaN/Inf cases (Pow(-8, 1.0/3), Pow(0, -1), 1e308 * 10).
+
+✻ Baked for 28s · done Sunday 10:57 PM
+
+※ recap: You're building the Sezzle calculator, and your backend design decisions are now recorded in CLAUDE.md. Next, settle the 405 question: a catch-all route likely turns wrong-method requests into JSON 404s. Then I'll write the calculator domain tests. (turn off recaps in /config)
+
+> You're right that a catch-all on "/" prevents the default 405, so my decision 
+  didn't hold.                                                                  
+                                                                                
+  Decision: the catch-all will return a JSON 405 with an Allow header when the  
+  path is a known route but the method is wrong, and a JSON 404 otherwise. With 
+  only three routes, a small map of known paths to allowed methods is enough,   
+  and it keeps every error response in the same JSON format.                    
+                                                                                
+  Subtract as [minuend, subtrahend] is correct.                                 
+                                                                                
+  Update the Design decisions section in CLAUDE.md accordingly and remove the   
+  note about the 405 uncertainty, since the API tests will pin this behavior    
+  later.                                                                        
+                                                                                
+  Then write the table-driven tests for internal/calculator from the spec.      
+  Remember: tests only, no implementation file. After writing them, list the    
+  exported names and signatures the tests expect so I can implement against     
+  them.                                                                         
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Update(~\Documents\sezzle-calculator\CLAUDE.md)
+  ⎿  Added 4 lines, removed 2 lines
+      33  - `POST /api/v1/calculate`: request `{"operation": "divide", "o
+          perands": [10, 2]}`, response `{"operation": "divide", "operand
+          s": [10, 2], "result": 5}`.
+      34  - `GET /api/v1/operations`: lists supported operations with the
+          ir arity, so the frontend doesn't hardcode them.
+      35  - `GET /healthz`: health check (Docker).
+      36 -- Unknown routes: JSON 404 via a catch-all route.              
+      37 -- Wrong method on a known path: left to default net/http behavi
+         -or (not intercepted), documented as a conscious tradeoff to avo
+         -id router complexity. NOTE: with a catch-all `/` registered, th
+         -e Go 1.22 mux no longer returns 405 (a pattern always matches),
+         - so these requests reach the catch-all and get the JSON 404. Pi
+         -n the actual behavior with a test and document it accordingly. 
+      36 +- Catch-all route on `/` handles everything the three routes do
+         +n't (a catch-all disables the mux's built-in 405, so it must do
+         + this itself):                                                 
+      37 +  - Known path, wrong method -> JSON 405 with an `Allow` header
+         + listing the allowed methods.                                  
+      38 +  - Unknown path -> JSON 404.                                  
+      39 +  - Known paths and their allowed methods come from a small map
+         + in `internal/api`, so every error response uses the same JSON 
+         +envelope.                                                      
+      40 
+      41  ### Operations
+      42  - Single registry (name -> arity + function) is the source of t
+          ruth for both `/operations` and operand-count validation.
+
+● Update(~\Documents\sezzle-calculator\CLAUDE.md)
+  ⎿  Added 1 line
+      61  - 413: body exceeds the limit (`http.MaxBytesReader`).
+      62  - 422: valid request, mathematically undefined (division by zer
+          o, negative sqrt, non-finite result).
+      63  - 404: unknown route (JSON, via catch-all).
+      64 +- 405: known route, wrong method (JSON, via catch-all, with `Al
+         +low` header).                                                  
+      65  - 500: `internal_error`, no internal details leaked.
+      66  - Strict decoding: `DisallowUnknownFields()` and reject trailin
+          g data after the JSON object.
+      67 
+
+● Write(internal\calculator\calculator_test.go)
+  ⎿  Wrote 250 lines to internal\calculator\calculator_test.go
+       1 // Black-box tests for the calculator domain package.
+       2 //
+       3 // They live in package calculator_test, so they can only use th
+         e exported API,
+       4 // the same way the HTTP layer will.
+       5 package calculator_test
+       6 
+       7 import (
+       8   "errors"
+       9   "math"
+     … +241 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I updated CLAUDE.md and wrote the tests in
+  backend/internal/calculator/calculator_test.go. There's no implementation
+  file.
+
+  CLAUDE.md: the Endpoints section now says the catch-all returns a JSON 405
+  with an Allow header for a known path with the wrong method, and a JSON 404
+  otherwise. It also says the known paths come from a small map. The Errors list
+  has a new 405 entry, and the note about the 405 uncertainty is gone.
+
+  Tests: gofmt reports no problems. go test currently fails to build because the
+  package has no implementation yet, which is the expected starting point for
+  TDD.
+
+  The exported API the tests expect
+
+  package calculator
+
+  // Registry entry, returned by Operations().
+  type Operation struct {
+      Name  string
+      Arity int
+  }
+
+  // Supported operations, in this order:
+  // add, subtract, multiply, divide, power, sqrt, percentage.
+  // Must return a copy: changing the returned slice must not change the 
+  registry.
+  func Operations() []Operation
+
+  // Validates, computes, then runs the central finite-result check.
+  func Calculate(operation string, operands []float64) (float64, error)
+
+  // Sentinel errors, checked with errors.Is.
+  var (
+      ErrUnknownOperation    error
+      ErrInvalidOperandCount error
+      ErrDivisionByZero      error
+      ErrNegativeSqrt        error
+      ErrResultOutOfRange    error // result is ±Inf
+      ErrUndefinedResult     error // result is NaN
+  )
+
+  The tests only use errors.Is, so you can wrap the sentinels to add context.
+  For example, fmt.Errorf("%w: %s expects %d operands, got %d", 
+  ErrInvalidOperandCount, ...) still passes. That gives the API layer a useful
+  message.
+
+  Behaviors the tests pin that go slightly beyond what you stated
+
+  These follow from your spec, but check that you agree:
+
+  1. The order of checks is: unknown operation, then operand count, then the
+     math. So Calculate("modulo", nil) returns ErrUnknownOperation, and divide 
+     [1, 0, 0] returns ErrInvalidOperandCount.
+  2. Operation names are case-sensitive and not trimmed. "ADD" and " add " both
+     return ErrUnknownOperation.
+  3. 0/0 returns ErrDivisionByZero, not ErrUndefinedResult. Dividing by -0 also
+     returns it. This means the divisor check happens before the central NaN
+     check.
+  4. power [0, -1] returns ErrResultOutOfRange. math.Pow(0, -1) is +Inf, so this
+     follows your "±Inf means out of range" rule, even though mathematically
+     it's a division by zero.
+  5. Non-finite inputs such as Inf and NaN go through the central check like any
+     other result. JSON can't produce them, but the tests make sure the domain
+     doesn't depend on the HTTP layer to block them.
+  6. Expected values are compared exactly, with no tolerance. For example, 0.1 +
+     0.2 must equal 0.30000000000000004. That pins the rule that the domain
+     doesn't round.
+
+  ▎ .NET → Go: the file is in package calculator_test, not package calculator. 
+  ▎ Go lets an external test package sit in the same folder. It's like a 
+  ▎ separate test project that can only see public members: these tests use only
+  ▎ the exported API, just as internal/api will. You'd use package calculator 
+  ▎ only if you needed to test unexported functions.
+
+  Something to think about before you implement percentage: if you write it
+  literally as a * b / 100, then [1e308, 10] overflows inside the
+  multiplication. That returns ErrResultOutOfRange even though the true answer,
+  1e307, fits in a float64. Writing a / 100 * b avoids the overflow but can
+  change the rounding in other cases. The tests deliberately don't pin this.
+  Choose one and mention it in the README if you like.
+
+✻ Crunched for 1m 57s · done Sunday 11:06 PM
+
+※ recap: You're building the Sezzle calculator backend with test-driven development, and the domain tests in `internal/calculator` are written and failing until there's an implementation. Next, implement `Calculate`, `Operations` and the six sentinel errors until `go test` passes. (turn off recaps in /config)
+
+> I agree with behaviors 1-4 and 6.                                             
+                                                                                
+  On 5, I found a gap: checking only the result is not enough, because a        
+  non-finite input can produce a finite result. For example, divide [1, Inf]    
+  returns 0, which would silently pass the central check. Decision: validate    
+  inputs before computing. Any NaN or ±Inf operand returns a new sentinel       
+  ErrInvalidOperand (it will map to 400, since the request itself is invalid).  
+  The order of checks becomes: unknown operation, operand count, invalid        
+  operand, then the math, then the central result check.                        
+                                                                                
+  Update the tests: add ErrInvalidOperand, change the non-finite input cases to 
+  expect it, and add divide [1, Inf] as an explicit case. Also update           
+  CLAUDE.md.                                                                    
+                                                                                
+  For percentage I'll use a * b / 100: I compared both formulas and it gives    
+  cleaner results for normal inputs (33% of 90 = 29.7 instead of                
+  29.700000000000003). The trade-off is that extreme values like [1e308, 10]    
+  overflow and return ErrResultOutOfRange. Add one test pinning [33, 90] = 29.7 
+  and one pinning [1e308, 10] = ErrResultOutOfRange, and note the trade-off in  
+  CLAUDE.md.                                                                    
+                                                                                
+  Tests only, still no implementation.                                          
+
+● Update(internal\calculator\calculator_test.go)
+  ⎿  Added 31 lines, removed 8 lines
+      152  }
+      153 
+      154  // Non-finite inputs cannot arrive through JSON, but the domai
+           n must not rely on
+      155 -// the HTTP layer for that: the central check rejects any non-
+          -finite result.                                                
+      156 -func TestCalculate_NonFiniteInputs(t *testing.T) {            
+      155 +// the HTTP layer for that. Inputs are validated before comput
+          +ing, because a                                                
+      156 +// non-finite input can produce a finite result that the centr
+          +al result check                                               
+      157 +// would let through (e.g. 1 / Inf = 0).                      
+      158 +func TestCalculate_NonFiniteOperands(t *testing.T) {          
+      159    inf := math.Inf(1)
+      160 +  negInf := math.Inf(-1)                                      
+      161    nan := math.NaN()
+      162    runCases(t, []testCase{
+      160 -    {name: "add +Inf", operation: "add", operands: []float64{i
+          -nf, 1}, wantErr: calculator.ErrResultOutOfRange},             
+      161 -    {name: "subtract Inf minus Inf is NaN", operation: "subtra
+          -ct", operands: []float64{inf, inf}, wantErr: calculator.ErrUnd
+          -efinedResult},                                                
+      162 -    {name: "multiply NaN", operation: "multiply", operands: []
+          -float64{nan, 2}, wantErr: calculator.ErrUndefinedResult},     
+      163 -    {name: "multiply Inf by zero is NaN", operation: "multiply
+          -", operands: []float64{inf, 0}, wantErr: calculator.ErrUndefin
+          -edResult},                                                    
+      164 -    {name: "sqrt +Inf", operation: "sqrt", operands: []float64
+          -{inf}, wantErr: calculator.ErrResultOutOfRange},              
+      165 -    {name: "sqrt NaN", operation: "sqrt", operands: []float64{
+          -nan}, wantErr: calculator.ErrUndefinedResult},                
+      163 +    // The case that motivates input validation: finite result
+          + from Inf.                                                    
+      164 +    {name: "divide by +Inf gives finite result", operation: "d
+          +ivide", operands: []float64{1, inf}, wantErr: calculator.ErrIn
+          +validOperand},                                                
+      165 +    {name: "add +Inf", operation: "add", operands: []float64{i
+          +nf, 1}, wantErr: calculator.ErrInvalidOperand},               
+      166 +    {name: "add -Inf as second operand", operation: "add", ope
+          +rands: []float64{1, negInf}, wantErr: calculator.ErrInvalidOpe
+          +rand},                                                        
+      167 +    {name: "subtract Inf minus Inf", operation: "subtract", op
+          +erands: []float64{inf, inf}, wantErr: calculator.ErrInvalidOpe
+          +rand},                                                        
+      168 +    {name: "multiply NaN", operation: "multiply", operands: []
+          +float64{nan, 2}, wantErr: calculator.ErrInvalidOperand},      
+      169 +    {name: "multiply Inf by zero", operation: "multiply", oper
+          +ands: []float64{inf, 0}, wantErr: calculator.ErrInvalidOperand
+          +},                                                            
+      170 +    // Pow(1, NaN) and Pow(NaN, 0) are both 1 in IEEE-754: fin
+          +ite results.                                                  
+      171 +    {name: "power one to NaN gives finite result", operation: 
+          +"power", operands: []float64{1, nan}, wantErr: calculator.ErrI
+          +nvalidOperand},                                               
+      172 +    {name: "power NaN to zero gives finite result", operation:
+          + "power", operands: []float64{nan, 0}, wantErr: calculator.Err
+          +InvalidOperand},                                              
+      173 +    {name: "percentage of -Inf", operation: "percentage", oper
+          +ands: []float64{10, negInf}, wantErr: calculator.ErrInvalidOpe
+          +rand},                                                        
+      174 +    {name: "sqrt +Inf", operation: "sqrt", operands: []float64
+          +{inf}, wantErr: calculator.ErrInvalidOperand},                
+      175 +    {name: "sqrt NaN", operation: "sqrt", operands: []float64{
+          +nan}, wantErr: calculator.ErrInvalidOperand},                 
+      176    })
+      177  }
+      178 
+      179 +// Order of checks: unknown operation, operand count, invalid 
+          +operand, math                                                 
+      180 +// errors, central result check.                              
+      181 +func TestCalculate_CheckPrecedence(t *testing.T) {            
+      182 +  nan := math.NaN()                                           
+      183 +  negInf := math.Inf(-1)                                      
+      184 +  runCases(t, []testCase{                                     
+      185 +    {name: "unknown operation before invalid operand", operati
+          +on: "modulo", operands: []float64{nan, 1}, wantErr: calculator
+          +.ErrUnknownOperation},                                        
+      186 +    {name: "operand count before invalid operand", operation: 
+          +"add", operands: []float64{nan}, wantErr: calculator.ErrInvali
+          +dOperandCount},                                               
+      187 +    {name: "invalid operand before division by zero", operatio
+          +n: "divide", operands: []float64{nan, 0}, wantErr: calculator.
+          +ErrInvalidOperand},                                           
+      188 +    {name: "invalid operand before negative sqrt", operation: 
+          +"sqrt", operands: []float64{negInf}, wantErr: calculator.ErrIn
+          +validOperand},                                                
+      189 +  })                                                          
+      190 +}                                                             
+      191 +                                                              
+      192  func TestCalculate_UnknownOperation(t *testing.T) {
+      193    runCases(t, []testCase{
+      194      {name: "unsupported name", operation: "modulo", operands:
+           []float64{1, 2}, wantErr: calculator.ErrUnknownOperation},
+
+● Update(internal\calculator\calculator_test.go)
+  ⎿  Added 6 lines
+      147      {name: "negative percent", operation: "percentage", operan
+           ds: []float64{-10, 50}, want: -5},
+      148      {name: "zero percent", operation: "percentage", operands:
+           []float64{0, 999}, want: 0},
+      149      {name: "percent of zero", operation: "percentage", operand
+           s: []float64{25, 0}, want: 0},
+      150 +    // Pins the a * b / 100 formula: 2970 / 100 rounds to exac
+          +tly 29.7,                                                     
+      151 +    // whereas 33 / 100 * 90 would give 29.700000000000003.   
+      152 +    {name: "formula gives clean result for normal inputs", ope
+          +ration: "percentage", operands: []float64{33, 90}, want: 29.7}
+          +,                                                             
+      153 +    // Accepted trade-off of a * b / 100: the intermediate pro
+          +duct overflows                                                
+      154 +    // even though the true result (1e307) fits in a float64. 
+      155 +    {name: "intermediate product overflows", operation: "perce
+          +ntage", operands: []float64{1e308, 10}, wantErr: calculator.Er
+          +rResultOutOfRange},                                           
+      156      {name: "overflow to +Inf", operation: "percentage", operan
+           ds: []float64{math.MaxFloat64, math.MaxFloat64}, wantErr: calc
+           ulator.ErrResultOutOfRange},
+      157    })
+      158  }
+
+● Update(~\Documents\sezzle-calculator\CLAUDE.md)
+  ⎿  Added 4 lines, removed 1 line
+      45    - `subtract`: [minuend, subtrahend]
+      46    - `divide`: [dividend, divisor]
+      47    - `power`: [base, exponent]
+      48 -  - `percentage`: [a, b] -> a percent of b = `a * b / 100` (e.g
+         -. [15, 200] = 30); no division involved.                       
+      48 +  - `percentage`: [a, b] -> a percent of b = `a * b / 100` (e.g
+         +. [15, 200] = 30); no division by an operand.                  
+      49 +    - Formula chosen over `a / 100 * b` because it gives cleane
+         +r results for normal inputs ([33, 90] = 29.7 instead of 29.7000
+         +00000000003).                                                  
+      50 +    - Trade-off: the intermediate product can overflow for extr
+         +eme values even when the true result fits ([1e308, 10] -> `resu
+         +lt_out_of_range` although 1e307 is representable). Accepted and
+         + documented.                                                   
+      51 +- Order of checks in `Calculate`: unknown operation -> operand 
+         +count -> invalid (non-finite) operand -> operation-specific mat
+         +h errors (division by zero, negative sqrt) -> central result ch
+         +eck.                                                           
+      52 
+      53  ### Number precision
+      54  - `float64` with IEEE-754 semantics (e.g. 0.1 + 0.2 = 0.3000000
+          0000000004); display rounding is a frontend concern.
+
+● Update(~\Documents\sezzle-calculator\CLAUDE.md)
+  ⎿  Added 1 line
+      52 
+      53  ### Number precision
+      54  - `float64` with IEEE-754 semantics (e.g. 0.1 + 0.2 = 0.3000000
+          0000000004); display rounding is a frontend concern.
+      55 +- Inputs are validated before computing: any NaN or ±Inf operan
+         +d -> 400 `invalid_operand` (`ErrInvalidOperand`). Checking only
+         + the result is not enough, because a non-finite input can produ
+         +ce a finite result (e.g. divide [1, Inf] = 0, power [1, NaN] = 
+         +1). JSON cannot carry these values, but the domain does not rel
+         +y on the HTTP layer for that.                                  
+      56  - One central check after every operation rejects non-finite re
+          sults (also needed because `encoding/json` cannot marshal NaN/I
+          nf):
+      57    - ±Inf -> 422 `result_out_of_range`
+      58    - NaN -> 422 `undefined_result`
+
+● Update(~\Documents\sezzle-calculator\CLAUDE.md)
+  ⎿  Added 1 line, removed 1 line
+      61  ### Errors
+      62  - Envelope: `{"error": {"code": "<code>", "message": "..."}}`.
+          Codes are named constants and part of the public API; tests ass
+          ert on the code, not just the status.
+      63  - Domain exports sentinel errors (checked with `errors.Is`); `i
+          nternal/api` holds a single error -> (HTTP status, code) mappin
+          g table. The domain never knows HTTP status codes.
+      64 -- 400: malformed request (invalid JSON, unknown fields, trailin
+         -g data, unknown operation, wrong number of operands).          
+      64 +- 400: malformed request (invalid JSON, unknown fields, trailin
+         +g data, unknown operation, wrong number of operands, non-finite
+         + operand).                                                     
+      65  - 413: body exceeds the limit (`http.MaxBytesReader`).
+      66  - 422: valid request, mathematically undefined (division by zer
+          o, negative sqrt, non-finite result).
+      67  - 404: unknown route (JSON, via catch-all).
+
+● Let me check the float facts the new test cases depend on.
+
+  Ran 2 shell commands · 1 failed (ctrl+o to expand)
+● The tests and CLAUDE.md are updated. gofmt passes, and I ran a small Go
+  program to confirm the float values the new cases rely on, so the expected
+  values are correct. The tests still don't build because there's no
+  implementation yet.
+
+  Test changes in calculator_test.go
+
+  TestCalculate_NonFiniteOperands (renamed from TestCalculate_NonFiniteInputs):
+  every NaN or ±Inf operand now expects ErrInvalidOperand. It has 11 cases
+  covering all seven operations, with the bad value in either position. That
+  includes the case you named:
+  - divide [1, Inf] gives 0 without the input check.
+
+  I added two more cases that also produce a finite result from a bad input, so
+  only input validation catches them:
+  - power [1, NaN] gives 1
+  - power [NaN, 0] gives 1
+
+  TestCalculate_CheckPrecedence (new) pins where the new check sits in the
+  order:
+  - modulo [NaN, 1] → ErrUnknownOperation
+  - add [NaN] → ErrInvalidOperandCount
+  - divide [NaN, 0] → ErrInvalidOperand, not ErrDivisionByZero
+  - sqrt [-Inf] → ErrInvalidOperand, not ErrNegativeSqrt
+
+  Two new cases in TestCalculate_Percentage:
+  - [33, 90] = 29.7 exactly. The other formula gives 29.700000000000003.
+  - [1e308, 10] → ErrResultOutOfRange, the overflow trade-off you accepted.
+
+  CLAUDE.md changes
+
+  - Number precision: non-finite operands are now rejected before computing (400
+    invalid_operand), with the reason.
+  - Operations: the full order of checks, and the percentage formula with its
+    trade-off.
+  - Errors: the 400 list now includes non-finite operands.
+
+  Exported API (one addition)
+
+  type Operation struct { Name string; Arity int }
+
+  func Operations() []Operation
+  func Calculate(operation string, operands []float64) (float64, error)
+
+  var (
+      ErrUnknownOperation    error
+      ErrInvalidOperandCount error
+      ErrInvalidOperand      error // new: NaN or ±Inf operand
+      ErrDivisionByZero      error
+      ErrNegativeSqrt        error
+      ErrResultOutOfRange    error
+      ErrUndefinedResult     error
+  )
+
+  There's one thing to know when you implement it. With inputs validated first,
+  ErrUndefinedResult can now only come from power: a negative base with a
+  non-integer exponent, like [-8, 1/3]. Everything else that produced NaN needed
+  a bad input, and that now stops earlier. So the central NaN check is mostly a
+  safety net, which is fine. Just don't be surprised that only one test reaches
+  it.
+
+✻ Brewed for 51s · done Sunday 11:11 PM
+
+※ recap: You're building the Sezzle calculator (Go backend plus React frontend), and the table-driven tests for the calculator domain package are written and recorded in CLAUDE.md. Next, implement Calculate, Operations and the sentinel errors until the tests pass. (turn off recaps in /config)
+
+> Review my implementation in internal/calculator as a senior Go engineer:      
+  idioms, naming, error handling, readability. List the issues, don't change    
+  the code                                                                      
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The implementation is solid. All tests pass, go vet is clean, and the overall
+  design is idiomatic: one registry slice, a lookup map built from it, errors
+  wrapped with %w, and one shared finite-result check. Nothing below is a
+  correctness bug against the spec. The issues are listed most important first.
+
+  Should fix
+
+  1. No doc comments on anything exported (calculator.go:1, 10–18, 20, 48, 56)
+  The file needs a package comment (// Package calculator ...), plus a comment
+  on Operation, Operations, Calculate and each sentinel error. Linters such as
+  revive and staticcheck flag this, and reviewers notice it straight away.
+
+  ▎ .NET → Go: this replaces XML /// <summary> docs. It's plain // text placed 
+  ▎ directly above the declaration, starting with the identifier's name: // 
+  ▎ Calculate applies .... go doc and pkg.go.dev read it from there.
+
+  Specifically:
+  - Calculate's comment should state the order of checks and the operand order
+    for each operation.
+  - Operations should say it returns a copy in a stable order.
+
+  Right now that contract lives only in CLAUDE.md and the tests.
+
+  2. The percentage formula and operand order aren't visible in the code
+  (calculator.go:35, 37)
+  o[0] * o[1] / 100 is a deliberate choice: you accepted an overflow trade-off
+  to get cleaner rounding. Without a comment, a future reader may "fix" it to
+  o[0] / 100 * o[1], which would break the [33, 90] = 29.7 test with no clue
+  why. The same goes for power: nothing in the code says [base, exponent].
+
+  3. Error context is inconsistent (calculator.go:77, 84, 92, 94)
+  The validation errors are wrapped with useful context (%w: %s expects %d 
+  operands, got %d). The math errors return bare sentinels, so the API's 422
+  messages will just say "division by zero" or "result out of range", with no
+  mention of the operation. Pick one approach:
+  - Wrap the math errors in Calculate too. For example, fmt.Errorf("%s: %w", 
+    operation, err) around compute/checkResult adds the context in one place.
+  - Or decide that messages for the 422 cases stay generic, and write that down.
+
+  4. The error message uses a 0-based operand index (calculator.go:65)
+  "operand 0 is not a finite number" reads well to a developer, but it will
+  reach API users if internal/api passes err.Error() through as the message.
+  Before you write the handler, decide whether domain error messages are
+  user-facing. If they are, use 1-based "first/second operand" wording. If they
+  aren't, the API layer should write its own message for each code.
+
+  Readability nits
+
+  5. The registry mixes styles and uses a terse parameter name
+  (calculator.go:31–37)
+  Some entries are inline lambdas and others are named functions. And o[0]/o[1]
+  say nothing about meaning. A small adapter would let each operation use named
+  parameters, like func(base, exp float64). For example, a binary(f func(a, b 
+  float64) float64) helper would turn the add entry into binary(func(a, b 
+  float64) float64 { return a + b }). Or at least make all entries named
+  functions, so the table reads as a list of names.
+
+  6. Struct literals without field names (calculator.go:31–37)
+  {Operation{...}, divide} depends on field order. {Operation: Operation{...}, 
+  compute: divide} is longer but survives changes to the struct. go vet only
+  flags this for types from other packages, so it's a style choice, but a keyed
+  literal is clearer in a table this central.
+
+  7. The "arity checked first" assumption is implicit (calculator.go:27, 75–87)
+  The compute functions index o[1] without a bounds check. That's safe only
+  because Calculate checks arity first. One comment on the compute field, such
+  as // operands has exactly Arity elements, all finite, makes the contract
+  explicit and explains why divide and sqrt don't check for NaN.
+
+  8. Group the sentinel errors by kind (calculator.go:10–18)
+  Split them into a validation group (400) and a math group (422), each with a
+  one-line comment. The mapping table in internal/api will follow the same
+  split.
+
+  9. Naming (calculator.go:89, 99)
+  checkResult is vague; ensureFinite or finiteResult says what it does.
+  notFinite is fine, since IndexFunc needs a "find the bad one" predicate.
+
+  Worth knowing (decide, don't necessarily change)
+
+  10. Negative zero shows up in JSON. I checked: Go's encoding/json encodes -0.0
+  as -0. So multiply [-1, 0] and sqrt [-0] will respond with "result": -0. It's
+  valid JSON, and JavaScript displays it as 0, but it looks odd in curl output
+  or in a reviewer's test. To normalize it, ensureFinite could add + 0 (in
+  IEEE-754, -0 + 0 == +0). Either normalize it or document it. If you normalize,
+  it needs a test written first, and the current test can't see the sign
+  anyway: -0 == 0 is true in Go.
+
+  11. Duplicate registry names would be silently overwritten
+  (calculator.go:42–44). The test that pins the exact operation list would catch
+  this today, so it's low priority. A panic on duplicates in the map builder
+  would make the mistake fail loudly at startup.
+
+  12. Keep Operation free of json tags. You've done this right, and it's worth
+  keeping. internal/api should define its own response types and convert to
+  them. That way the JSON format can change without touching the domain.
+
+  ▎ .NET → Go: it's the same idea as not returning EF entities directly from a 
+  ▎ controller. Embedding Operation in entry also isn't inheritance. It's 
+  ▎ composition, with the fields promoted so you can write e.Name.
+
+  The highest-value changes are 1–3: doc comments, documenting the percentage
+  formula, and consistent error context. Decide on 4 before you start
+  internal/api, because it determines how error messages get built.
+
+✻ Cooked for 49s · done Sunday 11:38 PM
+
+> Thanks. My decisions:                                                         
+                                                                                
+  - Accept 1, 2, 3, 5, 6, 7, 8, 9, 10 and 12.                                   
+  - 4: domain error messages are not user-facing. They are for logs and         
+  debugging. internal/api will map each sentinel to its own error code and      
+  user-facing message. Write this down in the Design decisions section of       
+  CLAUDE.md.                                                                    
+  - 11: rejected. TestOperations_ListsSupportedOperationsInStableOrder already  
+  pins the exact list, so a duplicate would fail the tests. A panic adds code   
+  without real benefit here.                                                    
+                                                                                
+  For 10, TDD first: add a test that fails today, checking with math.Signbit    
+  that results like multiply [-1, 0] and sqrt [-0] return +0, not -0. Only the  
+  test, don't touch calculator.go yet.                                          
+
+● Update(internal\calculator\calculator_test.go)
+  ⎿  Added 33 lines
+      182    })
+      183  }
+      184 
+      185 +// Results are normalized so that negative zero is returned as
+          + +0:                                                          
+      186 +// encoding/json would otherwise render it as "result": -0. A 
+          +plain == check                                                
+      187 +// cannot tell the two apart (-0 == 0 is true), so the sign bi
+          +t is checked.                                                 
+      188 +func TestCalculate_NegativeZeroIsNormalized(t *testing.T) {   
+      189 +  negZero := math.Copysign(0, -1)                             
+      190 +  cases := []struct {                                         
+      191 +    name      string                                          
+      192 +    operation string                                          
+      193 +    operands  []float64                                       
+      194 +  }{                                                          
+      195 +    {name: "multiply negative by zero", operation: "multiply",
+          + operands: []float64{-1, 0}},                                 
+      196 +    {name: "multiply underflow to negative zero", operation: "
+          +multiply", operands: []float64{-1e-200, 1e-200}},             
+      197 +    {name: "sqrt of negative zero", operation: "sqrt", operand
+          +s: []float64{negZero}},                                       
+      198 +    {name: "add negative zeros", operation: "add", operands: [
+          +]float64{negZero, negZero}},                                  
+      199 +    {name: "subtract zero from negative zero", operation: "sub
+          +tract", operands: []float64{negZero, 0}},                     
+      200 +    {name: "divide zero by negative", operation: "divide", ope
+          +rands: []float64{0, -5}},                                     
+      201 +    {name: "power negative zero to odd exponent", operation: "
+          +power", operands: []float64{negZero, 3}},                     
+      202 +    {name: "percentage negative of zero", operation: "percenta
+          +ge", operands: []float64{-10, 0}},                            
+      203 +  }                                                           
+      204 +                                                              
+      205 +  for _, tc := range cases {                                  
+      206 +    t.Run(tc.name, func(t *testing.T) {                       
+      207 +      got, err := calculator.Calculate(tc.operation, tc.operan
+          +ds)                                                           
+      208 +      if err != nil {                                         
+      209 +        t.Fatalf("Calculate(%q, %v) unexpected error: %v", tc.
+          +operation, tc.operands, err)                                  
+      210 +      }                                                       
+      211 +      if got != 0 || math.Signbit(got) {                      
+      212 +        t.Errorf("Calculate(%q, %v) = %v (signbit %v), want +0
+          +", tc.operation, tc.operands, got, math.Signbit(got))         
+      213 +      }                                                       
+      214 +    })                                                        
+      215 +  }                                                           
+      216 +}                                                             
+      217 +                                                              
+      218  // Order of checks: unknown operation, operand count, invalid 
+           operand, math
+      219  // errors, central result check.
+      220  func TestCalculate_CheckPrecedence(t *testing.T) {
+
+● Update(~\Documents\sezzle-calculator\CLAUDE.md)
+  ⎿  Added 1 line
+      61  ### Errors
+      62  - Envelope: `{"error": {"code": "<code>", "message": "..."}}`.
+          Codes are named constants and part of the public API; tests ass
+          ert on the code, not just the status.
+      63  - Domain exports sentinel errors (checked with `errors.Is`); `i
+          nternal/api` holds a single error -> (HTTP status, code) mappin
+          g table. The domain never knows HTTP status codes.
+      64 +- Domain error messages (`err.Error()`, including wrapped conte
+         +xt like operand indexes) are NOT user-facing: they are for logs
+         + and debugging. `internal/api` maps each sentinel to its own er
+         +ror code and user-facing message, and never passes `err.Error()
+         +` to the client.                                               
+      65  - 400: malformed request (invalid JSON, unknown fields, trailin
+          g data, unknown operation, wrong number of operands, non-finite
+           operand).
+      66  - 413: body exceeds the limit (`http.MaxBytesReader`).
+      67  - 422: valid request, mathematically undefined (division by zer
+          o, negative sqrt, non-finite result).
+
+● Update(~\Documents\sezzle-calculator\CLAUDE.md)
+  ⎿  Added 1 line
+      56  - One central check after every operation rejects non-finite re
+          sults (also needed because `encoding/json` cannot marshal NaN/I
+          nf):
+      57    - ±Inf -> 422 `result_out_of_range`
+      58    - NaN -> 422 `undefined_result`
+      59 +- Negative zero results are normalized to +0 in the central res
+         +ult check (`encoding/json` would otherwise emit `"result": -0`)
+         +.                                                              
+      60  - No decimals: Go has no built-in decimal type, `math/big` lack
+          s clean sqrt/power, and a decimal library is a dependency not j
+          ustified here. README explains this.
+      61 
+      62  ### Errors
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The new test is in place and fails for the right reason. I didn't touch
+  calculator.go.
+
+  New test: TestCalculate_NegativeZeroIsNormalized
+
+  It has 8 cases, one or more per operation, and each currently returns -0:
+
+  ┌─────────────────────────┬───────────────────────────────────────────────┐
+  │          Case           │             Why it gives −0 today             │
+  ├─────────────────────────┼───────────────────────────────────────────────┤
+  │ multiply [-1, 0]        │ the sign of a product follows the operands    │
+  ├─────────────────────────┼───────────────────────────────────────────────┤
+  │ multiply [-1e-200,      │ the result is too small to represent and      │
+  │ 1e-200]                 │ rounds to −0                                  │
+  ├─────────────────────────┼───────────────────────────────────────────────┤
+  │ sqrt [-0]               │ IEEE-754 defines sqrt(-0) = -0                │
+  ├─────────────────────────┼───────────────────────────────────────────────┤
+  │ add [-0, -0]            │ adding two −0 values gives −0                 │
+  ├─────────────────────────┼───────────────────────────────────────────────┤
+  │ subtract [-0, 0]        │ -0 - 0 is −0                                  │
+  ├─────────────────────────┼───────────────────────────────────────────────┤
+  │ divide [0, -5]          │ 0 / -5 is −0                                  │
+  ├─────────────────────────┼───────────────────────────────────────────────┤
+  │ power [-0, 3]           │ Pow(-0, odd) is −0                            │
+  ├─────────────────────────┼───────────────────────────────────────────────┤
+  │ percentage [-10, 0]     │ -10 * 0 is −0                                 │
+  └─────────────────────────┴───────────────────────────────────────────────┘
+
+  Each case checks got != 0 || math.Signbit(got). That fails if the value isn't
+  zero at all, or if its sign bit is set.
+
+  I added the underflow case on purpose. It's the one an implementation might
+  miss if it only special-cased "an operand is zero". It shows the fix belongs
+  in the shared result check, not in individual operations.
+
+  Test run: all 8 cases fail with messages like Calculate("multiply", [-1 0]) = 
+  -0 (signbit true), want +0. Every other test still passes, and gofmt is clean.
+
+  CLAUDE.md
+
+  - Errors: domain error messages, including wrapped details like operand
+    indexes, are for logs and debugging only. internal/api maps each sentinel
+    error to its own error code and user-facing message, and never sends
+    err.Error() to the client.
+  - Number precision: negative-zero results are turned into +0 in the shared
+    result check.
+
+  I left out point 11, as you decided.
+
+  Hint for the fix: in IEEE-754, -0 + 0 is +0, and adding 0 leaves every other
+  value unchanged. So it's a single change in the shared result check. Don't add
+  any rounding there.
+
+✻ Baked for 28s · done Sunday 11:43 PM
+
+※ recap: You're building the Sezzle calculator backend test-first, and the new negative-zero test is written and failing as intended. Next, normalize -0 to +0 in the shared result check in calculator.go.
+
+> I implemented the accepted changes. Add concise doc comments to the package   
+  and all exported identifiers, document the operand order and the percentage   
+  formula trade-off, and add a comment on the compute field stating its         
+  contract (operands has exactly Arity elements, all finite). Don't change any  
+  logic.                                                                        
+
+  Read 1 file, ran 1 shell command (ctrl+o to expand)
+
+● Update(internal\calculator\calculator.go)
+  ⎿  Added 5 lines
+      1 +// Package calculator implements the calculator's arithmetic, in
+        +dependent of                                                    
+      2 +// any transport. Operations use IEEE-754 float64 semantics with
+        +out rounding.                                                   
+      3 +//                                                              
+      4 +// Error messages are meant for logs and debugging, not for end 
+        +users; callers                                                  
+      5 +// should match errors with errors.Is against the exported senti
+        +nels.                                                           
+      6  package calculator
+      7 
+      8  import (
+
+● Update(internal\calculator\calculator.go)
+  ⎿  Added 28 lines, removed 6 lines
+      12    "slices"
+      13  )
+      14 
+      15 +// Validation errors: the request itself is invalid.           
+      16  var (
+      16 -  ErrUnknownOperation    = errors.New("unknown operation")     
+      17 +  // ErrUnknownOperation means the operation name is not suppor
+         +ted.                                                           
+      18 +  // Names are case-sensitive and not trimmed.                 
+      19 +  ErrUnknownOperation = errors.New("unknown operation")        
+      20 +  // ErrInvalidOperandCount means the number of operands does n
+         +ot match the                                                   
+      21 +  // operation's arity.                                        
+      22    ErrInvalidOperandCount = errors.New("invalid operand count")
+      18 -  ErrInvalidOperand      = errors.New("invalid operand")       
+      23 +  // ErrInvalidOperand means an operand is NaN or ±Inf.        
+      24 +  ErrInvalidOperand = errors.New("invalid operand")            
+      25  )
+      26 
+      27 +// Math errors: the request is valid but the result is undefine
+         +d or cannot be                                                 
+      28 +// represented.                                                
+      29  var (
+      22 -  ErrDivisionByZero   = errors.New("division by zero")         
+      23 -  ErrNegativeSqrt     = errors.New("square root of a negative n
+         -umber")                                                        
+      30 +  // ErrDivisionByZero means the divisor is zero (including -0)
+         +.                                                              
+      31 +  ErrDivisionByZero = errors.New("division by zero")           
+      32 +  // ErrNegativeSqrt means sqrt was given a negative number.   
+      33 +  ErrNegativeSqrt = errors.New("square root of a negative numbe
+         +r")                                                            
+      34 +  // ErrResultOutOfRange means the result overflowed to ±Inf.  
+      35    ErrResultOutOfRange = errors.New("result out of range")
+      25 -  ErrUndefinedResult  = errors.New("undefined result")         
+      36 +  // ErrUndefinedResult means the result is NaN, e.g. a negativ
+         +e base raised                                                  
+      37 +  // to a non-integer exponent.                                
+      38 +  ErrUndefinedResult = errors.New("undefined result")          
+      39  )
+      40 
+      41 +// Operation describes a supported operation.                  
+      42  type Operation struct {
+      29 -  Name  string                                                 
+      43 +  // Name identifies the operation, e.g. "divide".             
+      44 +  Name string                                                  
+      45 +  // Arity is the exact number of operands the operation takes.
+      46    Arity int
+      47  }
+      48 
+      49  type entry struct {
+      50    Operation
+      51 +  // compute performs the operation. Calculate guarantees that 
+         +operands has                                                   
+      52 +  // exactly Arity elements, all finite, so implementations may
+         + index                                                         
+      53 +  // directly and need not check for NaN or ±Inf inputs.       
+      54    compute func(operands []float64) (float64, error)
+      55  }
+      56 
+      57 +// registry is the single source of truth for both Operations a
+         +nd the                                                         
+      58 +// validation in Calculate. Its order is the order Operations r
+         +eturns.                                                        
+      59 +                                                               
+      60  var registry = []entry{
+      61    binaryOp("add", add),
+      62    binaryOp("subtract", subtract),
+
+● Update(internal\calculator\calculator.go)
+  ⎿  Added 2 lines
+      75    return m
+      76  }()
+      77 
+      78 +// Operations returns the supported operations in a stable orde
+         +r. The returned                                                
+      79 +// slice is a copy and may be modified by the caller.          
+      80  func Operations() []Operation {
+      81    ops := make([]Operation, len(registry))
+      82    for i, e := range registry {
+
+● Update(internal\calculator\calculator.go)
+  ⎿  Added 17 lines
+       85    return ops
+       86  }
+       87 
+       88 +// Calculate applies the named operation to operands and retur
+          +ns the result.                                                
+       89 +//                                                            
+       90 +// Operand order:                                             
+       91 +//                                                            
+       92 +//      add        [a, b]                 a + b               
+       93 +//      subtract   [minuend, subtrahend]  minuend - subtrahend
+       94 +//      multiply   [a, b]                 a * b               
+       95 +//      divide     [dividend, divisor]    dividend / divisor  
+       96 +//      power      [base, exponent]       base ^ exponent     
+       97 +//      sqrt       [x]                    √x                  
+       98 +//      percentage [a, b]                 a percent of b: a * 
+          +b / 100                                                       
+       99 +//                                                            
+      100 +// Checks run in this order, and the first failure is returned
+          +:                                                             
+      101 +// unknown operation, operand count, non-finite operand, opera
+          +tion-specific                                                 
+      102 +// math errors (division by zero, negative sqrt), and finally 
+          +a non-finite                                                  
+      103 +// result. Errors wrap the exported sentinels. A negative zero
+          + result is                                                    
+      104 +// returned as +0.                                            
+      105  func Calculate(operation string, operands []float64) (float64,
+            error) {
+      106    e, ok := byName[operation]
+      107    if !ok {
+
+● Update(internal\calculator\calculator.go)
+  ⎿  Added 5 lines
+      160    return math.Sqrt(x), nil
+      161  }
+      162 
+      163 +// percentage returns percent percent of of, computed as perce
+          +nt * of / 100.                                                
+      164 +// This order gives cleaner results for normal inputs than per
+          +cent / 100 * of                                               
+      165 +// ([33, 90] = 29.7 instead of 29.700000000000003). Trade-off:
+          + the product can                                              
+      166 +// overflow for extreme values even when the true result fits,
+          + e.g.                                                         
+      167 +// [1e308, 10] yields ErrResultOutOfRange although 1e307 is re
+          +presentable.                                                  
+      168  func percentage(percent, of float64) (float64, error) {
+      169    return percent * of / 100, nil
+      170  }
+
+● Update(internal\calculator\calculator.go)
+  ⎿  Added 2 lines
+      176    case math.IsInf(r, 0):
+      177      return 0, ErrResultOutOfRange
+      178    }
+      179 +  // Adding 0 turns -0 into +0 (IEEE-754) and leaves every oth
+          +er value                                                      
+      180 +  // unchanged, so encoding/json never emits "-0".            
+      181    return r + 0, nil
+      182  }
+      183 
+
+● That percentage comment reads awkwardly ("percent percent of of"). I'll fix
+  the wording, then check that only comments changed.
+
+● Update(internal\calculator\calculator.go)
+  ⎿  Added 1 line, removed 1 line
+      160    return math.Sqrt(x), nil
+      161  }
+      162 
+      163 -// percentage returns percent percent of of, computed as perce
+          -nt * of / 100.                                                
+      163 +// percentage returns percent% of the value of, computed as pe
+          +rcent * of / 100.                                             
+      164  // This order gives cleaner results for normal inputs than per
+           cent / 100 * of
+      165  // ([33, 90] = 29.7 instead of 29.700000000000003). Trade-off:
+            the product can
+      166  // overflow for extreme values even when the true result fits,
+            e.g.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● calculator.go isn't tracked by git, so I'll compare it by stripping comments
+  and blank lines and diffing against the version I printed before editing. 
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I added the doc comments to internal/calculator/calculator.go. The logic is
+  unchanged: with comments and blank lines stripped out, the code matches the
+  version from before my edits. The only other difference is spacing, because
+  gofmt re-aligns the = signs in the error blocks once comments sit between the
+  lines. All tests pass, and gofmt and go vet are clean.
+
+  What I added:
+  - Package comment: says the package doesn't depend on HTTP, uses IEEE-754
+    float64 without rounding, and that error messages are for logs (callers
+    should match errors with errors.Is).
+  - Sentinel errors: each block has a heading ("Validation errors" and "Math
+    errors"), and each error has its own comment. For example, the
+    ErrDivisionByZero comment says it includes -0.
+  - Operation: a comment on the type and on both fields.
+  - compute: the contract you asked for: Calculate guarantees operands has
+    exactly Arity elements, all finite, so implementations can index directly
+    and skip NaN/Inf checks.
+  - registry: says it's the single source of truth for both Operations and
+    validation, and that its order is the order Operations returns.
+  - Operations: returns the operations in a stable order, as a copy the caller
+    may modify.
+  - Calculate: a table of operand order for all seven operations, the order of
+    checks, the fact that errors wrap the sentinels, and that a −0 result comes
+    back as +0. The table is indented in the comment, so go doc keeps it
+    aligned.
+  - percentage: why the formula is percent * of / 100, with the [33, 90] example
+    and the [1e308, 10] overflow trade-off.
+  - r + 0 in ensureFinite: why it's there. Without the comment, someone would
+    likely delete it as a no-op.
+
+  Run go doc -all ./internal/calculator to read the result the way users of the
+  package will see it.
+
+✻ Sautéed for 50s · done Sunday 11:48 PM
+※ recap: You're building the Sezzle calculator, and the Go calculator domain is finished, documented and passing all tests. Next, review the doc comments and commit `calculator.go`, then start the `internal/api` handlers.
+
+> The domain is done. Now write the tests for internal/api, following the       
+  Design decisions in CLAUDE.md. Tests only: no implementation file.            
+                                                                                
+  The package should expose a constructor that returns an http.Handler with all 
+  routes registered (for example api.NewHandler(logger *slog.Logger)            
+  http.Handler), so tests use httptest.NewRecorder and handler.ServeHTTP with   
+  no running server. Use the real calculator package, no mocks.                 
+                                                                                
+  Cover:                                                                        
+  - POST /api/v1/calculate success for a binary and a unary operation, checking 
+  status 200, Content-Type application/json and the response body               
+  {"operation", "operands", "result"}.                                          
+  - A -0 result comes back as 0 in the JSON.                                    
+  - Every domain error maps to the right status and error code:                 
+  unknown_operation, invalid_operand_count and invalid_operand as 400;          
+  division_by_zero, negative_sqrt, result_out_of_range and undefined_result     
+  as 422.                                                                       
+  - Request validation as 400 invalid_json: malformed JSON, unknown fields,     
+  trailing data after the object, wrong types (operands as strings), null       
+  operands. Also a missing operation field.                                     
+  - Body over the size limit returns 413.                                       
+  - Error responses never leak err.Error() from the domain: the message is the  
+  API's own.                                                                    
+  - GET /api/v1/operations returns {"operations": [{"name", "arity"}]} in the   
+  registry order.                                                               
+  - GET /healthz returns 200.                                                   
+  - Unknown path returns a JSON 404; a known path with the wrong method (GET    
+  /api/v1/calculate) returns a JSON 405 with an Allow header.                   
+  - Assert on the error code, not only the status, as decided.                  
+                                                                                
+  Define the error codes as the tests expect them, and when you're done list    
+  the exported API and the error code constants I need to implement.            
+
+● Before writing the tests, I'll check three encoding/json behaviors that will
+  shape them.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Three JSON-decoding traps will shape the tests: [1, null] silently becomes [1,
+  0], 1e400 fails with an error that exposes internal type names, and Go
+  matches keys case-insensitively, so the tests must check exact keys. · summary
+
+● Write(internal\api\export_test.go)
+  ⎿  Wrote 11 lines to internal\api\export_test.go
+       1 package api
+       2 
+       3 // This file is compiled only during tests. Because it is in pac
+         kage api, it can
+       4 // reach unexported identifiers and re-export them to the black-
+         box tests in
+       5 // package api_test.
+       6 
+       7 // MapError exposes the error mapping table so every domain sent
+         inel can be
+     … +4 lines (ctrl+o to expand)
+
+● Write(internal\api\handler_test.go)
+  ⎿  Wrote 437 lines to internal\api\handler_test.go
+       1 package api_test
+       2 
+       3 import (
+       4   "bytes"
+       5   "encoding/json"
+       6   "errors"
+       7   "fmt"
+       8   "log/slog"
+       9   "mime"
+      10   "net/http"
+     … +427 lines (ctrl+o to expand)
+
+● Next I'll check formatting. Then I'll type-check the tests against a throwaway
+  stub in the scratchpad, so I don't add any implementation to the repo.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The tests compile and pass go vet, and every test fails against the stub, as
+  expected. gofmt flagged the alignment of the comments in my 404 path list, so
+  I'll fix that.
+
+● Bash(gofmt -d internal/api/handler_test.go; gofmt -w
+      internal/api/handler_test.go && gofmt -l ./internal/ && echo "gofmt clean"
+      && git status --short)
+  ⎿  diff internal/api/handler_test.go.orig internal/api/handler_test.go
+     --- internal/api/handler_test.go.orig
+     +++ internal/api/handler_test.go
+     … +12 lines (ctrl+o to expand)
+  ⎿  Updated internal\api\handler_test.go +1 -1
+      389                  "/nope",
+      390                  "/api/v1",
+      391                  "/api/v2/calculate",
+      392 -                calculatePath + "/",          // trailing slas
+          -h is a different path                                         
+      392 +                calculatePath + "/",            // trailing sl
+          +ash is a different path                                       
+      393                  strings.ToUpper(calculatePath), // paths are c
+           ase-sensitive
+      394          }
+      395 
+
+● I wrote the internal/api tests in two files and added no implementation:
+  - backend/internal/api/handler_test.go: the black-box HTTP tests, run through
+    httptest.
+  - backend/internal/api/export_test.go: a test-only file that gives those tests
+    access to your error mapping table.
+
+  They compile and pass go vet. To check that without adding production code to
+  the repo, I ran them against a throwaway stub in the scratchpad, where all 10
+  tests fail as expected. gofmt is clean.
+
+  Exported API to implement
+
+  package api
+
+  // Returns the router with all routes and the catch-all registered.
+  func NewHandler(logger *slog.Logger) http.Handler
+
+  // Unexported, but required: export_test.go re-exports it as api.MapError.
+  // Maps any error to the HTTP status, error code and user-facing message.
+  func mapError(err error) (status int, code, message string)
+
+  ▎ .NET → Go: export_test.go is the Go version of [InternalsVisibleTo]. It's 
+  ▎ compiled only during go test, and since it's in package api, it can 
+  ▎ re-export unexported names to the api_test package. I used it because 
+  ▎ invalid_operand can't be triggered over HTTP (JSON can't carry NaN or Inf), 
+  ▎ and neither can the 500 fallback. The table test covers all the sentinels, 
+  ▎ wrapped errors, and an unknown error mapping to internal_error.
+
+  Error code constants
+
+  ┌───────────────────────────┬───────────────────────┬────────┐
+  │ Constant (suggested name) │         Value         │ Status │
+  ├───────────────────────────┼───────────────────────┼────────┤
+  │ CodeInvalidJSON           │ invalid_json          │ 400    │
+  ├───────────────────────────┼───────────────────────┼────────┤
+  │ CodeUnknownOperation      │ unknown_operation     │ 400    │
+  ├───────────────────────────┼───────────────────────┼────────┤
+  │ CodeInvalidOperandCount   │ invalid_operand_count │ 400    │
+  ├───────────────────────────┼───────────────────────┼────────┤
+  │ CodeInvalidOperand        │ invalid_operand       │ 400    │
+  ├───────────────────────────┼───────────────────────┼────────┤
+  │ CodeRequestTooLarge       │ request_too_large     │ 413    │
+  ├───────────────────────────┼───────────────────────┼────────┤
+  │ CodeNotFound              │ not_found             │ 404    │
+  ├───────────────────────────┼───────────────────────┼────────┤
+  │ CodeMethodNotAllowed      │ method_not_allowed    │ 405    │
+  ├───────────────────────────┼───────────────────────┼────────┤
+  │ CodeDivisionByZero        │ division_by_zero      │ 422    │
+  ├───────────────────────────┼───────────────────────┼────────┤
+  │ CodeNegativeSqrt          │ negative_sqrt         │ 422    │
+  ├───────────────────────────┼───────────────────────┼────────┤
+  │ CodeResultOutOfRange      │ result_out_of_range   │ 422    │
+  ├───────────────────────────┼───────────────────────┼────────┤
+  │ CodeUndefinedResult       │ undefined_result      │ 422    │
+  ├───────────────────────────┼───────────────────────┼────────┤
+  │ CodeInternalError         │ internal_error        │ 500    │
+  └───────────────────────────┴───────────────────────┴────────┘
+
+  The tests compare against literal strings, not your constants. That way,
+  changing a code's value breaks the tests, which is right for a public
+  contract.
+
+  Choices I made beyond your list (check each)
+
+  1. [1, null] gives 400 invalid_json. I confirmed that encoding/json silently
+     decodes a null array element as 0. So without an explicit check, divide [1,
+     null] becomes a division_by_zero. Making this pass takes extra handling,
+     for example decoding operands as []*float64 and rejecting nil entries. Drop
+     the case if you don't want that.
+  2. 1e400 gives 400 invalid_json. This is the decoder's default behavior: the
+     number fails to decode before the domain sees it. It doesn't map to
+     invalid_operand.
+  3. invalid_json messages must not contain "json:". I confirmed the decoder's
+     errors include internal names such as req.operands.0. This extends your
+     rule against leaking error text to decoder errors.
+  4. Missing and null operation/operands give invalid_json. You listed null
+     operands and a missing operation; I added missing operands and a null
+     operation for consistency. One thing to consider: the code says "JSON" but
+     the JSON is valid in these cases, so invalid_request might describe them
+     better. If you rename it, change the test constant.
+  5. Exact, case-sensitive JSON keys. Go decodes keys case-insensitively, so
+     decoding into a struct would accept "Result". The tests check the exact key
+     set, which means your response types need json:"..." tags.
+  6. The body limit is assumed to be at most 1 MiB. The test sends 2 MiB.
+  7. Allow header: the test checks that the header contains the allowed method
+     and doesn't contain the rejected one. That leaves room for GET, HEAD.
+  8. 404 cases include /, /api/v1/calculate/ (trailing slash) and an uppercase
+     version of the path.
+  9. /healthz checks only the 200 status. The body isn't specified.
+
+  Hints for the implementation
+
+  - To tell "missing" from a zero value, decode into pointer fields (*string,
+    *[]float64), which work like nullable types in .NET. nil then means missing
+    or null.
+  - To detect 413, use errors.As(err, &maxBytesErr) with *http.MaxBytesError.
+  - To detect trailing data, call dec.Decode(&struct{}{}) a second time; it must
+    return io.EOF.
+
+✻ Cooked for 3m 5s · done 12:00 AM
+
+※ recap: You're building the Sezzle calculator. The domain is finished, and I've just written the internal/api handler tests from your design. Next, implement NewHandler, mapError and the error-code constants until those tests pass.
+
+> Review my implementation in internal/api and cmd/server as a senior Go        
+  engineer. List the issues, don't change the code.                             
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All tests pass and go vet is clean. Before writing the review, I'll confirm
+  three suspected issues with a scratch test that runs against a copy of your
+  package.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The implementation is in good shape. All tests pass, go vet is clean, and the
+  main decisions are carried out correctly: pointer fields to detect missing
+  values, a 413 via MaxBytesError, the trailing-data check, the catch-all with
+  an Allow header, a timeout-configured http.Server, and graceful shutdown.
+
+  I found no bugs against the spec. I did confirm three real but smaller issues
+  by running a scratch test against a copy of your package (nothing in the repo
+  changed). They're listed first, then the rest by importance.
+
+  Confirmed issues
+
+  1. A request that panics never gets its request log line (handler.go:80)
+  The middleware order is recoverPanics(logRequests(mux)). When a handler
+  panics, the panic passes straight through logRequests before its log call
+  runs. The scratch test showed that a panicking request logs only panic 
+  recovered, with no request ... status=500 line. Those are exactly the requests
+  you most want in the request log. Swap the order to
+  logRequests(recoverPanics(mux)), so the recorder sees the 500 that
+  recoverPanics writes.
+
+  ▎ .NET → Go: this is the same idea as middleware order in the ASP.NET 
+  ▎ pipeline. Whatever is registered outermost runs first and finishes last. 
+  ▎ Here the outermost wrapper is the one written outermost in the call.
+
+  2. An oversized body can return 400 instead of 413 (handler.go:116)
+  The size limit is only checked on the first Decode. If the body starts with a
+  small valid object followed by more than 1 MiB of trailing data, the second
+  Decode hits MaxBytesError, and that branch always answers invalid_json.
+  Confirmed: a valid object followed by 2 MiB of whitespace returns 400 
+  invalid_json. The fix is to run the same errors.As(err, &tooLarge) check on
+  the trailing-data error. A small helper that turns a decode error into the
+  right response would remove the duplication.
+
+  3. *[]*float64 has one pointer more than it needs (handler.go:40)
+  I checked: with a plain []*float64, both null and a missing key decode as nil,
+  while [] decodes as a non-nil empty slice. So the outer pointer adds nothing.
+  Dropping it simplifies decodeCalculateRequest (no more *req.Operands), and
+  req.Operands == nil still means "missing or null". You still need the pointer
+  on Operation *string, because a missing string decodes as "", which can't be
+  told apart from an empty value.
+
+  Should fix
+
+  4. Unexpected errors are logged at Info (handler.go:92)
+  Every error from calculator.Calculate is logged as Info "calculation 
+  rejected". That includes the default → 500 case, which by definition is a bug.
+  Log at Error when the status is 500 and at Info (or Debug) for expected 400s
+  and 422s. Otherwise a real bug looks exactly like a user dividing by zero.
+
+  5. The route list is written in two places (handler.go:32–36 and 75–78)
+  The paths and methods appear in allowedMethods and again in the mux.HandleFunc
+  patterns. If you add a route and forget the map, the catch-all returns 404
+  instead of 405 for wrong methods on that route, and no test would notice
+  unless you also add one. A single route table (path, method, handler) that
+  drives both the registration and the map would remove the drift. That's the
+  same single-source-of-truth idea as the calculator registry. With only three
+  routes, it's also fine to keep the two lists and add a comment saying they
+  must stay in sync. Make it a deliberate choice either way.
+
+  6. No doc comments (handler.go, main.go)
+  This is the same point as the domain review: there's no package comment, and
+  nothing on NewHandler or the Code* constants. Document the constants as a
+  block that says they're a public API contract and must never be renamed.
+  That's the most important thing a future maintainer needs to know here.
+
+  Nits
+
+  7. main.go:36–42: os.Exit inside the goroutine skips the deferred calls and
+     exits mid-flight. The common pattern is to send the ListenAndServe error on
+     a channel and select on that channel and ctx.Done() in main. Then all
+     exits happen in one place, and "port already in use" is reported without a
+     goroutine calling os.Exit. The same applies to os.Exit(1) after Shutdown at
+     line 51, which skips defer cancel(). It's harmless here, but linters such
+     as gocritic exitAfterDefer flag it.
+  8. main.go:44: call stop() right after <-ctx.Done(). This restores default
+     signal handling, so a second Ctrl+C during a slow shutdown kills the
+     process immediately. It's a small, common idiom.
+  9. main.go:37: "server starting" is logged before the port is actually bound.
+     If the port is taken, the logs say "starting", then "failed". Calling
+     net.Listen first and then srv.Serve(ln) lets you log "listening" only once
+     that's true, and fail synchronously if it isn't.
+  10. handler.go:15: a 1 MiB limit is very generous for a request of about 60
+      bytes. A 1 MiB array still gets fully decoded into roughly 170k *float64
+      allocations before the arity check rejects it. Something like 4–16 KiB is
+      plenty, and the tests already allow any limit up to 1 MiB.
+  11. handler.go:116–131: inconsistent logging. The first decode failure is
+      logged, but trailing data, missing fields and null elements are rejected
+      without a log. Either log them all at the same level or none of them.
+  12. handler.go:191: statusRecorder has no Unwrap() method. Without one,
+      http.ResponseController can't reach the underlying writer's features
+      (flush, deadlines) through the wrapper. You don't need it today. It's a
+      one-line method if you ever do.
+  13. handler.go:210: by net/http convention, re-panic http.ErrAbortHandler.
+      It's a deliberate signal to abort the response, not a bug, so it shouldn't
+      produce a 500 or an error log.
+  14. handler.go:184: Encode errors are silently dropped after the status is 
+      already sent. Today that's safe, because the domain guarantees finite
+      results and every response type marshals. Encoding to a buffer before
+      WriteHeader would let a future marshal failure become a clean 500 instead
+      of a 200 with an empty body. That's optional at this size.
+  15. Health checks log a request line every few seconds once Docker's
+      HEALTHCHECK runs. Consider skipping /healthz in logRequests, or logging it
+      at Debug.
+  16. Go's router redirects some paths before your catch-all sees them. Requests
+      like //api/v1/calculate or paths containing .. get a 301 redirect with an
+      HTML body, so they never reach your JSON 404. That's acceptable; just
+      mention it if you document the 404/405 behavior as covering every route.
+
+  What's done well
+
+  - Using pointer fields to tell "missing" from a zero value, and rejecting null
+    elements, closes the silent [1, null] → [1, 0] problem.
+  - mapError is a clean, ordered errors.Is switch, and no domain message reaches
+    the client.
+  - Each JSON response type is separate from the domain types and has explicit
+    tags.
+  - http.Server has all four timeouts, and shutdown handles SIGTERM, which is
+    what Docker sends.
+
+  The highest-value fixes are 1, 2 and 4, each a line or two. Items 1 and 2 also
+  deserve a regression test each, which I can write once you decide. I'd make 3
+  and 5 while the code is still small.
+
+✻ Baked for 1m 20s · done 12:26 AM
+
+※ recap: We're building the Go backend for your Sezzle calculator, and I just reviewed your internal/api and cmd/server code. Next, decide which fixes to make, starting with middleware order, oversized trailing data returning 413, and logging unexpected errors at Error.
+
+> Accept: 1, 2, 3, 4, 5 (single route table driving both registration and the   
+  405 map), 7, 8, 10 (16 KiB limit), 11 (log every rejected request at Info),   
+  13 and 15 (log /healthz at Debug). 6 later, once the code is final.           
+  Reject: 9 (with the channel pattern from 7, a port-in-use error is already    
+  reported cleanly from main), 12 (not needed yet), 14 (the domain guarantees   
+  finite results; I'll mention it in the README as a future improvement).       
+  16: I'll document it in the README.                                           
+                                                                                
+  TDD first: write regression tests for 1 (a panicking request is logged with   
+  status 500) and 2 (a valid object followed by more than the body limit        
+  returns 413), plus a test for the 16 KiB limit. If testing the panic needs a  
+  hook, propose the smallest one. Tests only, don't change the implementation.  
+
+  Read 2 files (ctrl+o to expand)
+
+● Update(internal\api\export_test.go)
+  ⎿  Added 5 lines
+       1  package api
+       2 
+       3 +import (                                                       
+       4 +  "log/slog"                                                   
+       5 +  "net/http"                                                   
+       6 +)                                                              
+       7 +                                                               
+       8  // This file is compiled only during tests. Because it is in pa
+          ckage api, it can
+       9  // reach unexported identifiers and re-export them to the black
+          -box tests in
+      10  // package api_test.
+
+● Update(internal\api\export_test.go)
+  ⎿  Added 7 lines
+      14  // can never decode to NaN or ±Inf, so ErrInvalidOperand is unr
+          eachable) and the
+      15  // fallback for unexpected errors.
+      16  var MapError = mapError
+      17 +                                                               
+      18 +// WithMiddleware applies the same middleware chain NewHandler 
+         +uses around next.                                              
+      19 +// It lets tests inject a handler that panics, which no real ro
+         +ute does, while                                                
+      20 +// still exercising the real middleware order.                 
+      21 +func WithMiddleware(logger *slog.Logger, next http.Handler) htt
+         +p.Handler {                                                    
+      22 +  return (&handler{logger: logger}).withMiddleware(next)       
+      23 +}                                                              
+
+● Update(internal\api\handler_test.go)
+  ⎿  Added 1 line
+       5    "encoding/json"
+       6    "errors"
+       7    "fmt"
+       8 +  "io"                                                         
+       9    "log/slog"
+      10    "mime"
+      11    "net/http"
+
+● Update(internal\api\handler_test.go)
+  ⎿  Added 104 lines
+      298    assertError(t, rec, http.StatusRequestEntityTooLarge, codeRe
+           questTooLarge)
+      299  }
+      300 
+      301 +// bodyLimit is the request body limit decided in the design (
+          +16 KiB).                                                      
+      302 +const bodyLimit = 16 << 10                                    
+      303 +                                                              
+      304 +// paddedBody returns a valid add [1, 2] request padded with w
+          +hitespace (valid                                              
+      305 +// JSON) to exactly size bytes, either before or after the obj
+          +ect.                                                          
+      306 +func paddedBody(t *testing.T, size int, padBefore bool) string
+          + {                                                            
+      307 +  t.Helper()                                                  
+      308 +  const obj = `{"operation":"add","operands":[1,2]}`          
+      309 +  if size < len(obj) {                                        
+      310 +    t.Fatalf("test setup: size %d is smaller than the object",
+          + size)                                                        
+      311 +  }                                                           
+      312 +  pad := strings.Repeat(" ", size-len(obj))                   
+      313 +  if padBefore {                                              
+      314 +    return pad + obj                                          
+      315 +  }                                                           
+      316 +  return obj + pad                                            
+      317 +}                                                             
+      318 +                                                              
+      319 +// Pins the exact limit, and that it applies to the whole body
+          +, not only to the                                             
+      320 +// first JSON value. Trailing padding over the limit is the re
+          +gression case: the                                            
+      321 +// first Decode succeeds and the limit is only hit while check
+          +ing for trailing                                              
+      322 +// data, which used to return 400 invalid_json instead of 413.
+      323 +func TestCalculate_BodyLimit(t *testing.T) {                  
+      324 +  cases := []struct {                                         
+      325 +    name      string                                          
+      326 +    size      int                                             
+      327 +    padBefore bool                                            
+      328 +    tooLarge  bool                                            
+      329 +  }{                                                          
+      330 +    {name: "at limit, padding before object", size: bodyLimit,
+          + padBefore: true},                                            
+      331 +    {name: "at limit, padding after object", size: bodyLimit, 
+          +padBefore: false},                                            
+      332 +    {name: "one byte over limit, padding before object", size:
+          + bodyLimit + 1, padBefore: true, tooLarge: true},             
+      333 +    {name: "one byte over limit, padding after object", size: 
+          +bodyLimit + 1, padBefore: false, tooLarge: true},             
+      334 +    {name: "far over limit, padding after object", size: 2 * b
+          +odyLimit, padBefore: false, tooLarge: true},                  
+      335 +  }                                                           
+      336 +                                                              
+      337 +  for _, tc := range cases {                                  
+      338 +    t.Run(tc.name, func(t *testing.T) {                       
+      339 +      rec := serve(t, http.MethodPost, calculatePath, paddedBo
+          +dy(t, tc.size, tc.padBefore))                                 
+      340 +                                                              
+      341 +      if tc.tooLarge {                                        
+      342 +        assertError(t, rec, http.StatusRequestEntityTooLarge, 
+          +codeRequestTooLarge)                                          
+      343 +        return                                                
+      344 +      }                                                       
+      345 +      assertStatus(t, rec, http.StatusOK)                     
+      346 +      obj := decodeObject(t, rec.Body.Bytes(), "operation", "o
+          +perands", "result")                                           
+      347 +      if got := unmarshal[float64](t, obj["result"]); got != 3
+          + {                                                            
+      348 +        t.Errorf("result = %v, want 3", got)                  
+      349 +      }                                                       
+      350 +    })                                                        
+      351 +  }                                                           
+      352 +}                                                             
+      353 +                                                              
+      354  // -----------------------------------------------------------
+           ----------------
+      355 +// Middleware                                                 
+      356 +// -----------------------------------------------------------
+          +----------------                                              
+      357 +                                                              
+      358 +// decodeLogRecords parses slog JSON output, one record per li
+          +ne.                                                           
+      359 +func decodeLogRecords(t *testing.T, logs *bytes.Buffer) []map[
+          +string]any {                                                  
+      360 +  t.Helper()                                                  
+      361 +  var records []map[string]any                                
+      362 +  dec := json.NewDecoder(logs)                                
+      363 +  for {                                                       
+      364 +    var r map[string]any                                      
+      365 +    err := dec.Decode(&r)                                     
+      366 +    if err == io.EOF {                                        
+      367 +      return records                                          
+      368 +    }                                                         
+      369 +    if err != nil {                                           
+      370 +      t.Fatalf("cannot parse log output: %v", err)            
+      371 +    }                                                         
+      372 +    records = append(records, r)                              
+      373 +  }                                                           
+      374 +}                                                             
+      375 +                                                              
+      376 +// Regression: the request logger must wrap panic recovery, so
+          + a panicking                                                  
+      377 +// request still gets its request log line, with the 500 that 
+          +recovery wrote.                                               
+      378 +func TestMiddleware_PanickingRequestIsLoggedWith500(t *testing
+          +.T) {                                                         
+      379 +  var logs bytes.Buffer                                       
+      380 +  logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerO
+          +ptions{Level: slog.LevelDebug}))                              
+      381 +  panicking := http.HandlerFunc(func(http.ResponseWriter, *htt
+          +p.Request) {                                                  
+      382 +    panic("boom")                                             
+      383 +  })                                                          
+      384 +                                                              
+      385 +  rec := httptest.NewRecorder()                               
+      386 +  api.WithMiddleware(logger, panicking).ServeHTTP(rec, httptes
+          +t.NewRequest(http.MethodGet, "/boom", nil))                   
+      387 +                                                              
+      388 +  got := assertError(t, rec, http.StatusInternalServerError, c
+          +odeInternalError)                                             
+      389 +  if strings.Contains(got.message, "boom") {                  
+      390 +    t.Errorf("message %q leaks the panic value", got.message) 
+      391 +  }                                                           
+      392 +                                                              
+      393 +  // The request log line is the record that carries the respo
+          +nse status.                                                   
+      394 +  for _, r := range decodeLogRecords(t, &logs) {              
+      395 +    if status, ok := r["status"].(float64); ok && r["path"] ==
+          + "/boom" {                                                    
+      396 +      if status != http.StatusInternalServerError {           
+      397 +        t.Fatalf("request logged with status %v, want 500; rec
+          +ord: %v", status, r)                                          
+      398 +      }                                                       
+      399 +      return                                                  
+      400 +    }                                                         
+      401 +  }                                                           
+      402 +  t.Fatalf("no request log record with a status for /boom; log
+          +s:\n%s", logs.String())                                       
+      403 +}                                                             
+      404 +                                                              
+      405 +// -----------------------------------------------------------
+          +----------------                                              
+      406  // Error mapping table
+      407  // -----------------------------------------------------------
+           ----------------
+      408 
+
+● I'm running the new tests against two copies: your current code with only the
+  hook, where they should fail for the right reasons, and a copy with the three
+  fixes, where they should all pass. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I added the regression tests and the smallest hook I could find. The
+  implementation is unchanged.
+
+  Until you add the hook, the whole internal/api test package won't compile,
+  because export_test.go refers to a method that doesn't exist yet. That's the
+  cost of the hook, and it goes away once the method is added.
+
+  The hook
+
+  The middleware order is decided inside NewHandler, so testing recoverPanics
+  and logRequests separately can't catch the bug. The test needs to run the real
+  chain around a handler that panics. The smallest change I found is to move
+  line 80 into a method:
+
+  // handler.go: the only production change the tests need
+  func (h *handler) withMiddleware(next http.Handler) http.Handler
+  // NewHandler then ends with: return h.withMiddleware(mux)
+
+  export_test.go exposes it as api.WithMiddleware(logger, next). The method
+  contains no test-only code. It just gives a name to the chain NewHandler
+  already builds.
+
+  New tests in handler_test.go
+
+  TestMiddleware_PanickingRequestIsLoggedWith500 (regression for 1)
+  - It wraps a handler that panics, sends JSON logs to a buffer, and checks the
+    response is a JSON 500 internal_error whose message doesn't include the
+    panic value.
+  - It then looks for the log record with path=/boom that has a status key, and
+    requires that status to be 500. It doesn't depend on the log message text,
+    only on the status and path keys your logger already writes.
+  - The logger is set to Debug level, so moving /healthz to Debug (item 15)
+    can't affect this test.
+
+  TestCalculate_BodyLimit (16 KiB limit, and the regression for 2)
+
+  Each body is a valid add [1, 2] request padded with whitespace, which is valid
+  JSON, to an exact size:
+
+  ┌────────────────────────────────────────────┬───────────────┐
+  │                    Case                    │    Expect     │
+  ├────────────────────────────────────────────┼───────────────┤
+  │ exactly 16 KiB, padding before the object  │ 200, result 3 │
+  ├────────────────────────────────────────────┼───────────────┤
+  │ exactly 16 KiB, padding after the object   │ 200, result 3 │
+  ├────────────────────────────────────────────┼───────────────┤
+  │ 16 KiB + 1, padding before                 │ 413           │
+  ├────────────────────────────────────────────┼───────────────┤
+  │ 16 KiB + 1, padding after (the regression) │ 413           │
+  ├────────────────────────────────────────────┼───────────────┤
+  │ 32 KiB, padding after                      │ 413           │
+  └────────────────────────────────────────────┴───────────────┘
+
+  Padding after the object is what hits bug 2: the first Decode succeeds, and
+  the limit is only reached during the trailing-data check. The same body at
+  exactly the limit returns 200, which shows the 413 is caused by size and
+  nothing else.
+
+  Checked in the scratchpad (the repo is unchanged)
+
+  - (A) Your current code plus only the hook: the over-limit cases fail with
+    200, want 413, because the limit is still 1 MiB. The panic test fails with
+    no request log record with a status for /boom. Both fail for the reasons the
+    tests target.
+  - (B) A copy with all three fixes (swapped middleware order, 16 << 10, and the
+    MaxBytesError check on the second Decode): every test passes, the old ones
+    included.
+
+  gofmt is clean.
+
+  I didn't write tests for the other items you accepted (4: Error level for
+  500s, 13: re-panicking ErrAbortHandler, 15: /healthz at Debug), since you
+  didn't ask for them. Items 13 and 15 can use the same WithMiddleware hook if
+  you want them pinned.
+
+✻ Brewed for 1m 24s · done 12:31 AM
+
+※ recap: You're building the Sezzle calculator (Go backend, React frontend), and right now you're applying the accepted review fixes to internal/api with TDD. Next, add the withMiddleware method plus the accepted fixes so the new regression tests compile and pass.
+
+> I applied the accepted review items. Add concise doc comments to internal/api 
+  and cmd/server: a package comment, NewHandler, and the Code* constants as a   
+  block stating they are a public API contract and must never be renamed. Add   
+  short comments where a decision isn't obvious (middleware order, the second   
+  Decode for trailing data, why Operation is a pointer, the route table driving 
+  the 405 map). Don't change any logic.                                         
+  Read 2 files, ran 2 shell commands (ctrl+o to expand)
+
+● Update(internal\api\handler.go)
+  ⎿  Added 6 lines
+      1 +// Package api exposes the calculator over HTTP as a JSON REST A
+        +PI.                                                             
+      2 +//                                                              
+      3 +// Every response, including errors, 404 and 405, is JSON. Error
+        +s use the                                                       
+      4 +// envelope {"error": {"code": "...", "message": "..."}}, where 
+        +code is one of                                                  
+      5 +// the Code* constants and message is written for end users. Dom
+        +ain error                                                       
+      6 +// messages are logged, never returned to the client.           
+      7  package api
+      8 
+      9  import (
+
+● Update(internal\api\handler.go)
+  ⎿  Added 7 lines, removed 1 line
+      18    "github.com/RiUrrea/Sezzle_Calculator/backend/internal/calcul
+          ator"
+      19  )
+      20 
+      21 +// maxBodyBytes limits request bodies. A valid calculate reques
+         +t is under 100                                                 
+      22 +// bytes; 16 KiB leaves ample room while bounding decoding work
+         +.                                                              
+      23  const maxBodyBytes = 16 << 10
+      24 
+      25 +// Error codes returned in the "code" field of error responses.
+      26 +//                                                             
+      27 +// These values are a public API contract: clients branch on th
+         +em. Never                                                      
+      28 +// rename or reuse a value; add a new code instead.            
+      29  const (
+      24 -  CodeInvalidJSON         = "invalid_json"                     
+      30 +  CodeInvalidJSON        = "invalid_json"                      
+      31    CodeUnknownOperation    = "unknown_operation"
+      32    CodeInvalidOperandCount = "invalid_operand_count"
+      33    CodeInvalidOperand      = "invalid_operand"
+
+● Update(internal\api\handler.go)
+  ⎿  Added 3 lines
+      53    handler func(*handler, http.ResponseWriter, *http.Request)
+      54  }
+      55 
+      56 +// routes is the single source of truth for both mux registrati
+         +on and the                                                     
+      57 +// allowed-methods map the catch-all uses to answer 405, so the
+         + two cannot                                                    
+      58 +// drift apart.                                                
+      59  var routes = []route{
+      60    {http.MethodPost, "/api/v1/calculate", (*handler).calculate},
+      61    {http.MethodGet, "/api/v1/operations", (*handler).operations}
+          ,
+
+● Update(internal\api\handler.go)
+  ⎿  Added 8 lines
+      62    {http.MethodGet, healthPath, (*handler).health},
+      63  }
+      64 
+      65 +// calculateRequest uses pointers so missing and null values ca
+         +n be rejected                                                  
+      66 +// instead of silently becoming zero values:                   
+      67 +//   - Operation is a pointer because a missing string decodes 
+         +as "", which                                                   
+      68 +//     would be indistinguishable from an explicit empty name. 
+      69 +//   - Operands needs no outer pointer: missing or null decodes
+         + to a nil slice,                                               
+      70 +//     while [] decodes to a non-nil empty slice.              
+      71 +//   - Operand elements are pointers because encoding/json deco
+         +des a null                                                     
+      72 +//     element as 0, turning [1, null] into [1, 0].            
+      73  type calculateRequest struct {
+      74    Operation *string    `json:"operation"`
+      75    Operands  []*float64 `json:"operands"`
+
+● Update(internal\api\handler.go)
+  ⎿  Added 11 lines, removed 1 line
+      100  }
+      101 
+      102  type handler struct {
+      103 -  logger         *slog.Logger                                 
+      103 +  logger *slog.Logger                                         
+      104 +  // allowedMethods maps each known path to its methods; built
+          + from routes.                                                 
+      105    allowedMethods map[string][]string
+      106  }
+      107 
+      108 +// NewHandler returns an http.Handler serving:                
+      109 +//                                                            
+      110 +//      POST /api/v1/calculate   apply an operation           
+      111 +//      GET  /api/v1/operations  list supported operations and
+          + their arity                                                  
+      112 +//      GET  /healthz            health check                 
+      113 +//                                                            
+      114 +// Unknown paths get a JSON 404; known paths with the wrong me
+          +thod get a JSON                                               
+      115 +// 405 with an Allow header. Requests are logged and panics re
+          +covered as a                                                  
+      116 +// JSON 500. The handler holds no mutable state and is safe fo
+          +r concurrent use.                                             
+      117  func NewHandler(logger *slog.Logger) http.Handler {
+      118    h := &handler{logger: logger, allowedMethods: make(map[strin
+           g][]string)}
+      119 
+
+● Update(internal\api\handler.go)
+  ⎿  Added 1 line
+      121    for _, rt := range routes {
+      122      mux.HandleFunc(rt.method+" "+rt.path, func(w http.Response
+           Writer, r *http.Request) { rt.handler(h, w, r) })
+      123      h.allowedMethods[rt.path] = append(h.allowedMethods[rt.pat
+           h], rt.method)
+      124 +    // The mux serves HEAD for GET patterns, so Allow must lis
+          +t it too.                                                     
+      125      if rt.method == http.MethodGet {
+      126        h.allowedMethods[rt.path] = append(h.allowedMethods[rt.p
+           ath], http.MethodHead)
+      127      }
+
+● Update(internal\api\handler.go)
+  ⎿  Added 6 lines
+      126        h.allowedMethods[rt.path] = append(h.allowedMethods[rt.p
+           ath], http.MethodHead)
+      127      }
+      128    }
+      129 +  // A catch-all matches every request, which disables the mux
+          +'s built-in                                                   
+      130 +  // (plain-text) 405, so the catch-all answers both 404 and 4
+          +05 itself.                                                    
+      131    mux.HandleFunc("/", h.notFoundOrMethodNotAllowed)
+      132 
+      133    return h.withMiddleware(mux)
+      134  }
+      135 
+      136 +// withMiddleware wraps next with request logging and panic re
+          +covery.                                                       
+      137 +// Order matters: logging must be outermost so that a panickin
+          +g request is                                                  
+      138 +// still logged, with the 500 that recovery wrote. Tests reach
+          + this through                                                 
+      139 +// export_test.go to inject a panicking handler.              
+      140  func (h *handler) withMiddleware(next http.Handler) http.Handl
+           er {
+      141    return h.logRequests(h.recoverPanics(next))
+      142  }
+
+● Update(internal\api\handler.go)
+  ⎿  Added 3 lines
+      172      h.rejectBody(w, r, err)
+      173      return "", nil, false
+      174    }
+      175 +  // Decode stops after the first JSON value, so a second Deco
+          +de must hit EOF                                               
+      176 +  // to reject trailing data like `{...} {}` or `{...}garbage`
+          +. It can also                                                 
+      177 +  // hit the body limit, which rejectBody reports as 413.     
+      178    if err := dec.Decode(&struct{}{}); err != io.EOF {
+      179      if err == nil {
+      180        err = errors.New("unexpected data after the JSON object"
+           )
+
+● Update(internal\api\handler.go)
+  ⎿  Added 2 lines
+      198    return *req.Operation, operands, true
+      199  }
+      200 
+      201 +// rejectBody answers 413 if err comes from the body limit and
+          + 400                                                          
+      202 +// invalid_json otherwise. err is logged, never sent to the cl
+          +ient.                                                         
+      203  func (h *handler) rejectBody(w http.ResponseWriter, r *http.Re
+           quest, err error) {
+      204    var tooLarge *http.MaxBytesError
+      205    if errors.As(err, &tooLarge) {
+
+● Update(internal\api\handler.go)
+  ⎿  Added 3 lines
+      233    writeError(w, http.StatusNotFound, CodeNotFound, "The reques
+           ted resource was not found.")
+      234  }
+      235 
+      236 +// mapError is the single mapping from domain errors to HTTP s
+          +tatus, error code                                             
+      237 +// and user-facing message. Matching uses errors.Is because th
+          +e domain wraps                                                
+      238 +// its sentinels with context. Anything unrecognized is a bug 
+          +and maps to 500.                                              
+      239  func mapError(err error) (status int, code, message string) {
+      240    switch {
+      241    case errors.Is(err, calculator.ErrUnknownOperation):
+
+● Update(internal\api\handler.go)
+  ⎿  Added 3 lines
+      257    }
+      258  }
+      259 
+      260 +// writeJSON writes body as JSON with the given status. The en
+          +code error is                                                 
+      261 +// ignored: the status is already sent, and every response typ
+          +e marshals                                                    
+      262 +// (the domain guarantees finite results, so no NaN or ±Inf). 
+      263  func writeJSON(w http.ResponseWriter, status int, body any) {
+      264    w.Header().Set("Content-Type", "application/json")
+      265    w.WriteHeader(status)
+
+● Update(internal\api\handler.go)
+  ⎿  Added 3 lines
+      270    writeJSON(w, status, errorResponse{Error: errorDetail{Code:
+           code, Message: message}})
+      271  }
+      272 
+      273 +// statusRecorder captures the response status for logging. It
+          + starts at 200                                                
+      274 +// because a handler that writes a body without calling WriteH
+          +eader gets an                                                 
+      275 +// implicit 200.                                              
+      276  type statusRecorder struct {
+      277    http.ResponseWriter
+      278    status int
+
+● Update(internal\api\handler.go)
+  ⎿  Added 2 lines
+      293    })
+      294  }
+      295 
+      296 +// requestLogLevel logs server errors at Error and health chec
+          +ks at Debug, so                                               
+      297 +// Docker's periodic HEALTHCHECK does not flood the logs.     
+      298  func requestLogLevel(path string, status int) slog.Level {
+      299    switch {
+      300    case status >= http.StatusInternalServerError:
+
+● Update(internal\api\handler.go)
+  ⎿  Added 2 lines
+      313        if v == nil {
+      314          return
+      315        }
+      316 +      // ErrAbortHandler is net/http's deliberate signal to ab
+          +ort the                                                       
+      317 +      // response, not a bug: let the server handle it.       
+      318        if v == http.ErrAbortHandler {
+      319          panic(v)
+      320        }
+
+● Update(cmd\server\main.go)
+  ⎿  Added 4 lines
+      1 +// Command server runs the calculator HTTP API.                 
+      2 +//                                                              
+      3 +// It listens on the port given by the PORT environment variable
+        + (default                                                       
+      4 +// 8080), logs JSON to stdout, and shuts down gracefully on SIGI
+        +NT or SIGTERM.                                                  
+      5  package main
+      6 
+      7  import (
+
+● Update(cmd\server\main.go)
+  ⎿  Added 3 lines
+      25    }
+      26  }
+      27 
+      28 +// run starts the server and blocks until it fails (e.g. the po
+         +rt is in use)                                                  
+      29 +// or a shutdown signal arrives. Keeping this out of main means
+         + every exit goes                                               
+      30 +// through one os.Exit, after all deferred calls have run.     
+      31  func run(logger *slog.Logger) error {
+      32    port := os.Getenv("PORT")
+      33    if port == "" {
+
+● Update(cmd\server\main.go)
+  ⎿  Added 2 lines
+      46    ctx, stop := signal.NotifyContext(context.Background(), os.In
+          terrupt, syscall.SIGTERM)
+      47    defer stop()
+      48 
+      49 +  // Buffered so the goroutine can always send and exit, even i
+         +f run has                                                      
+      50 +  // already returned.                                         
+      51    serverErr := make(chan error, 1)
+      52    go func() {
+      53      logger.Info("server starting", "addr", srv.Addr)
+
+● Update(cmd\server\main.go)
+  ⎿  Added 2 lines
+      58    case err := <-serverErr:
+      59      return err
+      60    case <-ctx.Done():
+      61 +    // Restore default signal handling: a second Ctrl+C during 
+         +a slow                                                         
+      62 +    // shutdown kills the process immediately.                 
+      63      stop()
+      64    }
+      65 
+
+● Update(cmd\server\main.go)
+  ⎿  Added 2 lines
+      69    if err := srv.Shutdown(shutdownCtx); err != nil {
+      70      return err
+      71    }
+      72 +  // Wait for ListenAndServe to return; after Shutdown it retur
+         +ns                                                             
+      73 +  // ErrServerClosed, which is the expected outcome.           
+      74    if err := <-serverErr; err != nil && !errors.Is(err, http.Err
+          ServerClosed) {
+      75      return err
+      76    }
+
+● Now I'll confirm that only comments changed, and run the formatting checks,
+  vet and tests.
+  Ran 1 shell command (ctrl+o to expand)
+
+● gofmt wants to reformat part of handler.go. That's probably the bullet list in
+  a doc comment, since gofmt normalizes list indentation in comments. I'll
+  check the diff before applying it.
+
+  Ran 1 shell command · 1 failed (ctrl+o to expand)
+
+● The only difference is one lost alignment space on the CodeInvalidJSON line,
+  which my edit caused. (gofmt -d exits with 1 when it finds a diff, so -w never
+  ran.) I'll apply it now.
+
+● Bash(gofmt -w internal/api/handler.go && echo "gofmt: [$(gofmt -l ./internal
+      ./cmd)]" && go vet ./... && go test -count=1 ./... | tail -2)
+  ⎿  gofmt: []
+     ok      github.com/RiUrrea/Sezzle_Calculator/backend/internal/api
+      1.772s
+     ok
+     github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculator
+      0.
+     719s
+  ⎿  Updated internal\api\handler.go +1 -1
+      27  // These values are a public API contract: clients branch on th
+          em. Never
+      28  // rename or reuse a value; add a new code instead.
+      29  const (
+      30 -        CodeInvalidJSON        = "invalid_json"                
+      30 +        CodeInvalidJSON         = "invalid_json"               
+      31          CodeUnknownOperation    = "unknown_operation"
+      32          CodeInvalidOperandCount = "invalid_operand_count"
+      33          CodeInvalidOperand      = "invalid_operand"
+
+● I added the doc comments to internal/api/handler.go and cmd/server/main.go,
+  and the logic is unchanged. I saved comment-stripped copies of both files
+  before editing and compared them afterward: the code is identical. gofmt is
+  clean (one alignment space my edit dropped is restored), go vet passes, and
+  all tests pass.
+
+  internal/api/handler.go
+
+  Doc comments:
+  - Package: every response is JSON; the error envelope; the message is written
+    for end users; domain error messages are only logged.
+  - Code* block: these values are a public API contract that clients branch on.
+    Never rename or reuse a value; add a new code instead.
+  - NewHandler: a table of the three routes, the 404/405/panic behavior, and
+    that it's safe for concurrent use.
+
+  Comments on decisions that aren't obvious:
+
+  ┌───────────────────┬─────────────────────────────────────────────────────┐
+  │       Where       │                  What it explains                   │
+  ├───────────────────┼─────────────────────────────────────────────────────┤
+  │ routes            │ single source of truth for registering routes and   │
+  │                   │ building the 405 map, so they can't drift apart     │
+  ├───────────────────┼─────────────────────────────────────────────────────┤
+  │ GET → HEAD in the │ the router serves HEAD for GET patterns, so Allow   │
+  │  loop             │ must list HEAD too                                  │
+  ├───────────────────┼─────────────────────────────────────────────────────┤
+  │ catch-all /       │ it disables the router's built-in plain-text 405,   │
+  │                   │ so it answers both 404 and 405                      │
+  ├───────────────────┼─────────────────────────────────────────────────────┤
+  │                   │ why Operation is a pointer (a missing value decodes │
+  │ calculateRequest  │  as ""), why Operands needs no outer pointer, and   │
+  │                   │ why the elements are pointers ([1, null] would      │
+  │                   │ become [1, 0])                                      │
+  ├───────────────────┼─────────────────────────────────────────────────────┤
+  │                   │ logging must be outermost so panicking requests     │
+  │ withMiddleware    │ still get logged with a 500; tests reach it through │
+  │                   │  export_test.go                                     │
+  ├───────────────────┼─────────────────────────────────────────────────────┤
+  │ second Decode     │ it must hit EOF to reject trailing data, and it can │
+  │                   │  also hit the size limit, which becomes a 413       │
+  ├───────────────────┼─────────────────────────────────────────────────────┤
+  │ maxBodyBytes      │ why 16 KiB                                          │
+  ├───────────────────┼─────────────────────────────────────────────────────┤
+  │ rejectBody,       │ 413 vs 400, errors.Is because the domain wraps      │
+  │ mapError          │ errors, unknown errors become 500                   │
+  ├───────────────────┼─────────────────────────────────────────────────────┤
+  │ writeJSON         │ why the encode error is ignored (the domain         │
+  │                   │ guarantees finite results)                          │
+  ├───────────────────┼─────────────────────────────────────────────────────┤
+  │ statusRecorder    │ why it starts at 200                                │
+  ├───────────────────┼─────────────────────────────────────────────────────┤
+  │ requestLogLevel   │ why /healthz logs at Debug (Docker's periodic       │
+  │                   │ health checks)                                      │
+  ├───────────────────┼─────────────────────────────────────────────────────┤
+  │ ErrAbortHandler   │ it's a deliberate abort signal, not a bug           │
+  └───────────────────┴─────────────────────────────────────────────────────┘
+
+  cmd/server/main.go
+
+  - Package: PORT (default 8080), JSON logs to stdout, graceful shutdown on
+    SIGINT/SIGTERM.
+  - run: blocks until the server fails or a signal arrives, and keeps all exits
+    in one os.Exit after the deferred calls have run.
+  - Short comments on: the buffered channel (the goroutine can never get stuck),
+    stop() (a second Ctrl+C kills immediately), and the final wait for
+    ErrServerClosed.
+
+  Run go doc -all ./internal/api to see the result the way someone using the
+  package will.
+
+✻ Crunched for 1m 37s · done 12:40 AM
