@@ -468,7 +468,6 @@
      public\icons.svg
      src\App.css
      +10 more
-  ⎿  (timeout 3m)
 
   Ran 1 shell command (ctrl+o to expand)
 
@@ -501,7 +500,6 @@
       32  }
   ⎿  … +1 file changed
      package-lock.json
-  ⎿  (timeout 6m 40s)
 
   Listed 1 directory (ctrl+o to expand)
 
@@ -1376,7 +1374,6 @@
       173  /* Icon so the error is not conveyed by color alone (decorativ
            e, not read). */
      … +7 lines (ctrl+o to expand)
-  ⎿  (timeout 3m)
 
 ● I've written the CSS in src/index.css and updated "How we work" in CLAUDE.md
   to say the AI may write CSS but never changes component logic. All 129 tests
@@ -1461,7 +1458,6 @@
       33 
       34    it('does not add thousands separators (no toLocaleString)', (
           ) => {
-  ⎿  (timeout 2m)
 
 ● I swapped the literal for its shortest round-trip form, which is the same
   double, so the test still passes. Coverage runs next to show which branches
@@ -1826,3 +1822,600 @@
 ❯ /export docs/ai-sessions/02-frontend.txt                                      
   ⎿  Conversation exported to C:\Users\Santi\Documents\sezzle-calculator\fronten
      d\docs\ai-sessions\02-frontend.txt
+
+❯ /export ../docs/ai-sessions/02-frontend.txt                                   
+  ⎿  Conversation exported to
+     C:\Users\Santi\Documents\sezzle-calculator\docs\ai-sessions\02-frontend.txt
+
+❯ Add concise doc comments to the frontend code (exported functions, types, the 
+  Calculator component) and short comments where a decision isn't obvious: the  
+  request counter for stale responses, the type guards, the 15-digit            
+  formatting and its Infinity fallback. Don't change any logic.                 
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The user explicitly asked for comments only, so I'll add them without touching
+  any code, then use git diff to confirm that only comment lines changed.
+
+● Write(src\lib\formatResult.ts)
+  ⎿  Added 10 lines, removed 1 line
+       1 +// 15 significant digits is the most a double can round-trip fo
+         +r any decimal                                                  
+       2 +// input, so it hides IEEE-754 noise (0.30000000000000004 -> 0.
+         +3) without                                                     
+       3 +// changing values the user would recognise.                   
+       4  const SIGNIFICANT_DIGITS = 15
+       5 
+       6 +/**                                                            
+       7 + * Formats a backend result for display: rounded to 15 signific
+         +ant digits,                                                    
+       8 + * with no locale grouping. The raw value is shown separately (
+         +title attribute).                                              
+       9 + */                                                            
+      10  export function formatResult(value: number): string {
+      11    const rounded = Number(value.toPrecision(SIGNIFICANT_DIGITS))
+      12 +  // Near Number.MAX_VALUE, rounding to 15 digits rounds *up* p
+         +ast the largest                                                
+      13 +  // double and becomes Infinity; fall back to the exact value 
+         +in that case.                                                  
+      14    return String(Number.isFinite(rounded) ? rounded : value)
+       6 -}                                                              
+         \ No newline at end of file
+      15 +}                                                              
+
+● Write(src\lib\parseOperand.ts)
+  ⎿  Added 9 lines, removed 1 line
+       1 +/** Why an operand was rejected; each maps to its own field mes
+         +sage in the UI. */                                             
+       2  export type ParseError = 'empty' | 'invalid' | 'not_finite'
+       3 
+       4 +/** Result of {@link parseOperand}: the parsed number, or the r
+         +eason it was rejected. */                                      
+       5  export type ParseResult = { ok: true; value: number } | { ok: f
+          alse; error: ParseError }
+       6 
+       7 +// Plain decimal with optional sign and exponent: "12", "-3.5",
+         + ".5", "5.", "+1e3".                                           
+       8 +// Stricter than Number()/parseFloat(), which accept "0x10", "I
+         +nfinity" or "12abc".                                           
+       9  const PLAIN_DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/
+      10 
+      11 +/**                                                            
+      12 + * Validates and parses a user-typed operand. Surrounding white
+         +space is ignored;                                              
+      13 + * values that overflow (e.g. "1e400") are rejected because JSO
+         +N cannot carry Infinity.                                       
+      14 + */                                                            
+      15  export function parseOperand(input: string): ParseResult {
+      16    const text = input.trim()
+      17    if (text === '') {
+     ...
+      25      return { ok: false, error: 'not_finite' }
+      26    }
+      27    return { ok: true, value }
+      20 -}                                                              
+         \ No newline at end of file
+      28 +}                                                              
+
+● Write(src\lib\operationLabels.ts)
+  ⎿  Added 12 lines, removed 1 line
+      1 +// Display names only: the list of operations and their arity al
+        +ways come from                                                  
+      2 +// the API. Operand labels follow the backend's operand order.  
+      3  const OPERATION_LABELS: Readonly<Record<string, string>> = {
+      4    add: 'Add',
+      5    subtract: 'Subtract',
+     ...
+      20    sqrt: ['a'],
+      21  }
+      22 
+      23 +// Lookups use Object.hasOwn so names like "toString" or "const
+         +ructor" fall back                                              
+      24 +// instead of returning inherited Object.prototype members.    
+      25 +                                                               
+      26 +/** Friendly display name for an operation; unknown operations 
+         +show their raw name. */                                        
+      27  export function operationLabel(name: string): string {
+      28    return Object.hasOwn(OPERATION_LABELS, name) ? OPERATION_LABE
+          LS[name] : name
+      29  }
+      30 
+      31 +/**                                                            
+      32 + * Labels for an operation's inputs, one per operand. Falls bac
+         +k to                                                           
+      33 + * "Operand 1", "Operand 2", … for unknown operations or when t
+         +he API's arity                                                 
+      34 + * doesn't match the known labels, so the input count always fo
+         +llows the API.                                                 
+      35 + */                                                            
+      36  export function operandLabels(name: string, arity: number): rea
+          donly string[] {
+      37    if (Object.hasOwn(OPERAND_LABELS, name) && OPERAND_LABELS[nam
+          e].length === arity) {
+      38      return OPERAND_LABELS[name]
+      39    }
+      40    return Array.from({ length: arity }, (_, i) => `Operand ${i +
+           1}`)
+      30 -}                                                              
+         \ No newline at end of file
+      41 +}                                                              
+
+● Write(src\api\client.ts)
+  ⎿  Added 28 lines, removed 1 line
+       1 +/** Base path of the versioned backend API (same origin; proxie
+         +d by Vite/nginx). */                                           
+       2  export const API_BASE = '/api/v1'
+       3 
+       4 +/** An operation supported by the backend and how many operands
+         + it takes. */                                                  
+       5  export interface Operation {
+       6    name: string
+       7    arity: number
+       8  }
+       9 
+      10 +/** Successful response of POST /calculate. `result` is the raw
+         + IEEE-754 value. */                                            
+      11  export interface CalculationResult {
+      12    operation: string
+      13    operands: number[]
+      14    result: number
+      15  }
+      16 
+      17 +/**                                                            
+      18 + * - `backend`: the server answered with the JSON error envelop
+         +e.                                                             
+      19 + * - `network`: the request never got a response (fetch rejecte
+         +d).                                                            
+      20 + * - `unexpected`: a response arrived but isn't the expected sh
+         +ape                                                            
+      21 + *   (e.g. a proxy's 502 HTML page, or a 2xx body that fails va
+         +lidation).                                                     
+      22 + */                                                            
+      23  export type ApiErrorKind = 'backend' | 'network' | 'unexpected'
+      24 
+      25  interface ApiErrorOptions {
+     ...
+      28    cause?: unknown
+      29  }
+      30 
+      31 +/**                                                            
+      32 + * The only error the client throws. `message` is always safe t
+         +o show the user:                                               
+      33 + * the backend's message for `backend`, the client's own text o
+         +therwise.                                                      
+      34 + */                                                            
+      35  export class ApiError extends Error {
+      36    readonly kind: ApiErrorKind
+      37 +  /** HTTP status; undefined for `network`. */                 
+      38    readonly status: number | undefined
+      39 +  /** Stable backend error code (e.g. "division_by_zero"); only
+         + set for `backend`. */                                         
+      40    readonly code: string | undefined
+      41 
+      42    constructor(kind: ApiErrorKind, message: string, options: Api
+          ErrorOptions = {}) {
+     ...
+      51  const NETWORK_MESSAGE = 'Could not reach the server. Check your
+           connection and try again.'
+      52  const UNEXPECTED_MESSAGE = 'The server returned an unexpected r
+          esponse. Please try again.'
+      53 
+      54 +/** Fetches the supported operations. Throws {@link ApiError} o
+         +n failure. */                                                  
+      55  export async function getOperations(): Promise<Operation[]> {
+      56    const { status, body } = await request('/operations')
+      57    if (!isRecord(body) || !Array.isArray(body.operations) || !bo
+          dy.operations.every(isOperation)) {
+     ...
+      60    return body.operations
+      61  }
+      62 
+      63 +/** Asks the backend to compute an operation. Throws {@link Api
+         +Error} on failure. */                                          
+      64  export async function calculate(operation: string, operands: nu
+          mber[]): Promise<CalculationResult> {
+      65    const { status, body } = await request('/calculate', {
+      66      method: 'POST',
+     ...
+      73    return body
+      74  }
+      75 
+      76 +// Sends the request and classifies failures into the three Api
+         +Error kinds.                                                   
+      77 +// On success it returns the parsed JSON body still untyped: ea
+         +ch caller                                                      
+      78 +// validates it with its own type guard.                       
+      79  async function request(path: string, init?: RequestInit): Promi
+          se<{ status: number; body: unknown }> {
+      80    let response: Response
+      81    try {
+     ...
+      101    return { status: response.status, body }
+      102  }
+      103 
+      104 +// Returns undefined for a missing or non-JSON body instead of
+          + throwing, so the                                             
+      105 +// caller can classify it as an unexpected response.          
+      106  async function readJson(response: Response): Promise<unknown>
+           {
+      107    try {
+      108      return await response.json()
+     ...
+      115    return new ApiError('unexpected', UNEXPECTED_MESSAGE, { stat
+           us })
+      116  }
+      117 
+      118 +// Type guards: response JSON is `unknown` until checked. Hand
+          +-written instead                                              
+      119 +// of a schema library because the API surface is three small 
+          +shapes.                                                       
+      120 +                                                              
+      121  function isRecord(value: unknown): value is Record<string, unk
+           nown> {
+      122    return typeof value === 'object' && value !== null
+      123  }
+      124 
+      125 +// Arity must be a positive integer: the UI renders one input 
+          +per operand and                                               
+      126 +// Array(n) throws for negative or fractional lengths.        
+      127  function isOperation(value: unknown): value is Operation {
+      128    return (
+      129      isRecord(value) &&
+     ...
+      151      typeof value.error.code === 'string' &&
+      152      typeof value.error.message === 'string'
+      153    )
+      127 -}                                                             
+          \ No newline at end of file
+      154 +}                                                             
+
+❯ update the claude.md also                                                     
+
+● I'll do the Calculator comments, then update CLAUDE.md.
+
+● Update(src\components\Calculator.tsx)
+  ⎿  Added 6 lines
+      13    not_finite: 'This number is too large.',
+      14  }
+      15 
+      16 +// Fallback for anything that isn't an ApiError, so internal er
+         +ror text is never shown.                                       
+      17  const GENERIC_ERROR_MESSAGE = 'Something went wrong. Please try
+           again.'
+      18 
+      19 +/**                                                            
+      20 + * Calculator form. Loads the operations from the API (with Ret
+         +ry on failure),                                                
+      21 + * renders one input per operand, validates input client-side, 
+         +and shows the                                                  
+      22 + * formatted result or the error message returned by the API cl
+         +ient.                                                          
+      23 + */                                                            
+      24  export function Calculator() {
+      25    const [operations, setOperations] = useState<Operation[] | nu
+          ll>(null)
+      26    const [loadError, setLoadError] = useState<string | null>(nul
+          l)
+
+● Update(src\components\Calculator.tsx)
+  ⎿  Added 6 lines
+      31    const [result, setResult] = useState<number | null>(null)
+      32    const [calcError, setCalcError] = useState<string | null>(nul
+          l)
+      33    const [pending, setPending] = useState(false)
+      34 +  // Id of the newest calculation request. Every submit and eve
+         +ry edit bumps it,                                              
+      35 +  // so a response whose id no longer matches is stale and gets
+         + ignored. A ref,                                               
+      36 +  // not state: it must not trigger renders and must be current
+         + inside awaits.                                                
+      37    const latestRequest = useRef(0)
+      38 +  // Unique id prefix so label/aria-describedby links work with
+         + several instances.                                            
+      39    const idPrefix = useId()
+      40 
+      41 +  // Bumping loadAttempt (Retry) re-runs this effect. `active` 
+         +drops the                                                      
+      42 +  // response if the effect was cleaned up first (unmount, Stri
+         +ctMode re-run).                                                
+      43    useEffect(() => {
+      44      let active = true
+      45      getOperations().then(
+
+● Update(src\components\Calculator.tsx)
+  ⎿  Added 3 lines
+      66      setLoadAttempt((n) => n + 1)
+      67    }
+      68 
+      69 +  // Called on any input or operation change: the in-flight req
+         +uest (if any) no                                               
+      70 +  // longer matches the form, so invalidate it, re-enable submi
+         +t, and clear the                                               
+      71 +  // stale result or error.                                    
+      72    function supersedeRequest() {
+      73      latestRequest.current++
+      74      setPending(false)
+
+● Update(src\components\Calculator.tsx)
+  ⎿  Added 2 lines
+      80      const op = operations?.find((o) => o.name === name)
+      81      if (!op) return
+      82      setSelected(name)
+      83 +    // Resize to the new arity: keeps leading values, drops ext
+         +ras (binary -> sqrt                                            
+      84 +    // never sends the second operand), and pads new inputs wit
+         +h ''.                                                          
+      85      setValues((prev) => Array.from({ length: op.arity }, (_, i)
+           => prev[i] ?? ''))
+      86      setFieldErrors([])
+      87      supersedeRequest()
+
+● Update(src\components\Calculator.tsx)
+  ⎿  Added 2 lines
+       97      event.preventDefault()
+       98      if (pending) return
+       99 
+      100 +    // Validate every field at once so all errors are shown to
+          +gether; the API                                               
+      101 +    // is only called when all operands parse.                
+      102      const operands: number[] = []
+      103      const errors: (string | null)[] = []
+      104      for (const value of values) {
+
+● Update(src\components\Calculator.tsx)  ⎿  Added 2 lines
+      118      setResult(null)
+      119      setCalcError(null)
+      120 
+      121 +    // Each branch checks the id: if the form changed while aw
+          +aiting, this                                                  
+      122 +    // request was superseded and must not touch the UI.      
+      123      try {
+      124        const response = await calculate(selected, operands)
+      125        if (requestId === latestRequest.current) {
+
+● Update(src\components\Calculator.tsx)
+  ⎿  Added 2 lines
+      213          </button>
+      214        </form>
+      215 
+      216 +      {/* Always rendered (empty until there is a result) so s
+          +creen readers                                                 
+      217 +          are already tracking the live region when the value 
+          +appears. */}                                                  
+      218        <div role="status" aria-label="Result" aria-live="polite
+           " className="result">
+      219          {result !== null && <span title={String(result)}>{form
+           atResult(result)}</span>}
+      220        </div>
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Comment-only edits are done and the four added closing braces are just final
+  newlines; tests, build and lint pass. I'm now updating CLAUDE.md with this
+  session's decisions. · summary
+
+● Update(~\Documents\sezzle-calculator\CLAUDE.md)
+  ⎿  Added 2 lines
+       94  ### API client
+       95  - `getOperations()` and `calculate(operation, operands)` retur
+           n typed results.
+       96  - 2xx bodies are validated with small hand-written type guards
+            (no schema library); a body that fails the guard is an unexpe
+           cted response.
+       97 +  - An operation's `arity` must be a positive integer (the UI 
+          +builds one input per operand; `Array(n)` throws for negative/f
+          +ractional n).                                                 
+       98 +  - `unexpected` errors carry the actual HTTP status (e.g. a m
+          +alformed 201 reports 201, an empty 204 reports 204).          
+       99  - Failures throw `ApiError` with three distinct cases:
+      100    - Backend error: response carries the error envelope -> HTTP
+            status + `code` + `message`.
+      101    - Network failure: `fetch` rejects.
+
+● Update(~\Documents\sezzle-calculator\CLAUDE.md)
+  ⎿  Added 4 lines, removed 1 line
+      107 
+      108  ### Input validation (client-side)
+      109  - Inputs are `type="text"` with `inputMode="decimal"` (not `ty
+           pe="number"`, which hides partial input like `"1e"` as `""`).
+      110 -- Valid operand: trimmed, non-empty, plain decimal with option
+          -al exponent, finite. Rejects `""`, whitespace, `0x10`, `12abc`
+          -, `Infinity`, `NaN` (`JSON.stringify(Infinity)` would send `nu
+          -ll`).                                                         
+      110 +- Valid operand: trimmed, non-empty, plain decimal with option
+          +al sign and exponent, finite. Accepts `.5`, `5.`, `+5`, `-2.5E
+          +-4`. Rejects `""`, whitespace, `0x10`, `12abc`, `Infinity`, `N
+          +aN` (`JSON.stringify(Infinity)` would send `null`).           
+      111 +- `parseOperand` returns `{ ok: true, value }` or `{ ok: false
+          +, error }` with `ParseError` = `empty` | `invalid` | `not_fini
+          +te` (e.g. `1e400`); each maps to its own field message.       
+      112 +- All fields are validated on submit and all errors shown at o
+          +nce; the API is called only when every operand parses.        
+      113 +- Underflow is accepted: `1e-400` parses as `0` (finite). Docu
+          +mented in the README.                                         
+      114  - Math errors (division by zero, negative sqrt, out of range)
+           are left to the backend.
+      115 
+      116  ### Result display
+
+● Update(~\Documents\sezzle-calculator\CLAUDE.md)
+  ⎿  Added 2 lines
+      115 
+      116  ### Result display
+      117  - Pure `formatResult(x)`: `Number(x.toPrecision(15))`, no `toL
+           ocaleString` (e.g. 0.30000000000000004 -> 0.3).
+      118 +  - If rounding overflows to Infinity (values near `Number.MAX
+          +_VALUE` round up past it), it falls back to the exact value: a
+          + finite result is never shown as "Infinity".                  
+      119 +  - Trade-off: integers above 15 digits display rounded (90071
+          +99254740993 -> 9007199254740990). Documented in the README.   
+      120  - The raw value is shown in a `title` attribute on the result.
+      121 
+      122  ### Operations and labels
+
+● Update(~\Documents\sezzle-calculator\CLAUDE.md)
+  ⎿  Added 4 lines, removed 1 line
+      121 
+      122  ### Operations and labels
+      123  - The operation list and arity come from `GET /api/v1/operatio
+           ns`; the number of inputs follows arity.
+      124 -- A frontend label map gives display names and operand labels 
+          -(power: base/exponent, divide: dividend/divisor, percentage: p
+          -ercent/of, others: a/b); unknown operations fall back to the r
+          -aw name and generic labels. Backend unchanged.                
+      124 +- A frontend label map gives display names and operand labels 
+          +(power: Base/Exponent, divide: Dividend/Divisor, percentage: P
+          +ercent/Of, add/subtract/multiply: a/b, sqrt: a); unknown opera
+          +tions fall back to the raw name and generic labels (`Operand 1
+          +`, `Operand 2`, …). Backend unchanged.                        
+      125 +  - Generic labels are also used when a known operation arrive
+          +s with an arity that doesn't match its labels: the input count
+          + always follows the API.                                      
+      126 +  - Lookups use `Object.hasOwn`, so names like `toString` or `
+          +constructor` fall back instead of hitting `Object.prototype`. 
+          +Label arrays are `readonly`.                                  
+      127 +- The first operation is selected by default. An empty operati
+          +ons list shows "No operations available." instead of a form.  
+      128 
+      129  ### UI states and accessibility
+      130  - `/operations` failure -> error message with a Retry button.
+
+● Update(~\Documents\sezzle-calculator\CLAUDE.md)
+  ⎿  Added 17 lines, removed 1 line
+      131  - Changing operation or inputs clears the stale result/error.
+      132  - Switching to a unary operation drops the second operand so i
+           t is never sent.
+      133  - Submit disabled while loading; responses from superseded req
+           uests are ignored.
+      134 +  - Mechanism: a request counter in a `useRef`. Each submit ta
+          +kes a new id; any input or operation change bumps the counter 
+          +(superseding the in-flight request), re-enables submit and cle
+          +ars the result/error. A response or error whose id no longer m
+          +atches is dropped. No `AbortSignal`.                          
+      135 +  - Inputs stay editable while a request is pending.          
+      136  - Real `<form onSubmit>` with a `type="submit"` button (Enter
+           submits for free).
+      135 -- Result in an `aria-live="polite"` region; errors use `role="
+          -alert"`; field errors via `aria-invalid` + `aria-describedby`;
+          - visible focus; responsive layout.                            
+      137 +- Result in an always-rendered `role="status"` region (`aria-l
+          +ive="polite"`, `aria-label="Result"`); errors use `role="alert
+          +"`; field errors via `aria-invalid` + `aria-describedby`; visi
+          +ble focus; responsive layout.                                 
+      138 +- Element ids are prefixed with React `useId()`, so several in
+          +stances never collide.                                        
+      139 +- A non-`ApiError` failure shows a generic message; internal e
+          +rror text is never displayed.                                 
+      140 
+      141 +### Styling                                                   
+      142 +- Plain CSS in `src/index.css`, written by the AI (see How we 
+          +work). Styles the existing class names (`calculator`, `field`,
+          + `field-error`, `error`, `result`) and native elements scoped 
+          +under `.calculator`.                                          
+      143 +- Color tokens on `:root` with a dark set under `prefers-color
+          +-scheme: dark`; contrast checked to WCAG AA (text >= 4.5:1, bo
+          +rders/focus >= 3:1) in both modes.                            
+      144 +- 44px minimum touch targets, `:focus-visible` ring, distinct 
+          +invalid/error/disabled styles, `prefers-reduced-motion` and `f
+          +orced-colors` support.                                        
+      145 +                                                              
+      146 +### Possible improvements (README, not implemented)           
+      147 +- Split `Calculator` into hooks (`useOperations`, `useCalculat
+          +ion`) or model the request as a discriminated union.          
+      148 +- Focus management: move focus to the first invalid field on s
+          +ubmit, and after Retry; announce loading in a live region.    
+      149 +- `noUncheckedIndexedAccess` in tsconfig; `ApiError` as a disc
+          +riminated union (`code` guaranteed for `backend`).            
+      150 +- Request timeout (`AbortSignal.timeout`), `Accept: applicatio
+          +n/json` header, logging of unexpected responses.              
+      151 +- A secondary style for the Retry button, and a visible "Resul
+          +t" caption.                                                   
+      152 +                                                              
+      153  ### Testing
+      154  - API client tested once, with a mocked `fetch` (`vi.stubGloba
+           l` / `vi.spyOn`): request shape, success, the three error case
+           s, malformed JSON.
+      155  - Components tested with the API client module mocked (`vi.moc
+           k`), so each layer is tested once.
+
+● Update(~\Documents\sezzle-calculator\CLAUDE.md)
+  ⎿  Added 5 lines
+      155  - Components tested with the API client module mocked (`vi.moc
+           k`), so each layer is tested once.
+      156  - Pure helpers (parser, formatter, labels) unit-tested directl
+           y.
+      157  - No extra mocking library.
+      158 +- Tests that need no DOM (`src/lib`, `src/api`) run in Vitest'
+          +s `node` environment; component tests use jsdom. Vitest global
+          +s are off (explicit imports).                                 
+      159 +- `npm run build` runs `tsc -b`, which also type-checks the te
+          +st files (including `expectTypeOf` compile-time checks).      
+      160 
+      161 +### Code comments                                             
+      162 +- Doc comments on exported functions, types and components; sh
+          +ort inline comments only where a decision isn't obvious (stale
+          +-request counter, type guards, 15-digit formatting and its Inf
+          +inity fallback).                                              
+      163 +                                                              
+      164  ## Status
+      165  - [ ] Backend
+      166  - [ ] Frontend
+
+● I've added the comments and updated CLAUDE.md. I checked with git diff that
+  only comment lines changed in the code; all 177 tests pass, and the build and
+  oxlint pass too.
+
+  Comments
+  - Doc comments on API_BASE, Operation, CalculationResult, ApiErrorKind (each
+    of the three kinds), ApiError and its fields, getOperations, calculate,
+    ParseError, ParseResult, parseOperand, formatResult, operationLabel,
+    operandLabels and Calculator.
+  - Short inline comments where the reason isn't obvious:
+    - Stale responses: why the request counter is a ref and not state, what
+      supersedeRequest does, and why each branch after the await checks the id.
+    - Type guards: why they're hand-written, why arity must be a positive
+      integer, and why readJson returns undefined instead of throwing.
+    - Formatting: why 15 digits, and why there's an Infinity fallback.
+    - Other spots:
+      - the strict regex compared with Number() and parseFloat
+      - why the labels use Object.hasOwn
+      - why the inputs are resized when the operation changes
+      - why useId is used
+      - the active flag in the load effect
+      - why the result region is always rendered
+
+  The four } lines in the diff are only a final newline added to files that
+  didn't end with one.
+
+  CLAUDE.md: I updated the frontend sections with what we decided this session:
+  - the arity type check, and the actual HTTP status on unexpected errors
+  - the three parse error codes, "5." and "+5" accepted, and 1e-400 becoming 0
+  - the Infinity fallback, and 15-digit rounding of large integers
+  - the full label map, the fallback rules and Object.hasOwn
+  - the empty-list state
+  - the stale-request counter, with inputs staying editable while a request is
+    pending
+  - useId
+
+  I also added three sections: Styling, Possible improvements (your README list)
+  and Code comments.
+
+  Two things for you:
+  - Stray export: the first /export wrote a copy to
+    frontend/docs/ai-sessions/02-frontend.txt. The correct one is in the root
+    docs/ai-sessions/, so you can delete frontend/docs/.
+  - Status checkboxes: all three are still unchecked, although your commit
+    651e62a says the backend is done. I didn't tick them; mark Backend and
+    Frontend yourself when you're satisfied.
+
+✻ Crunched for 1m 45s · done 2:21 AM
+
+❯ /export ../docs/ai-sessions/02-frontend.txt                                   
+  ⎿  Couldn't export conversation: the file already exists · run /export to
+     overwrite it
+
+❯ /export                                                                       
+  ⎿  Export cancelled
+
+❯ /export                                                                       
+  ⎿  Export cancelled
