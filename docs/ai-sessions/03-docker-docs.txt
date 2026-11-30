@@ -1,0 +1,1358 @@
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   ~\Documents\sezzle-calculator
+
+
+❯ read claude.md                                                                
+
+● I've read CLAUDE.md. Here's what I'll work by:
+
+  Roles
+  - You write all the production code: the Go domain and handlers, and the React
+    components and API client.
+  - I challenge designs, write tests from your spec, explain concepts, review
+    code, and generate boilerplate (scaffolding, Docker, CI, README drafts). I
+    can also write the CSS, as long as it doesn't touch component logic.
+  - When you're stuck, I give hints before solutions. I never weaken tests, and
+    I never commit or push.
+
+  Backend (Go, standard library only)
+  - Layout is cmd/server, internal/calculator (domain) and internal/api
+    (handlers and error mapping).
+  - Endpoints are POST /api/v1/calculate, GET /api/v1/operations and GET 
+    /healthz. A catch-all route returns JSON 404s, and JSON 405s with an Allow
+    header.
+  - One registry of operations (name → arity + function) drives both the
+    operations list and the operand-count check.
+  - All operands are float64. Non-finite inputs get a 400 invalid_operand.
+    Non-finite results get a 422 (result_out_of_range for ±Inf, undefined_result
+    for NaN), and -0 is turned into +0.
+  - Errors use the envelope {"error":{"code","message"}}, with sentinel errors
+    in the domain and a single mapping table in internal/api. Decoding is
+    strict.
+  - The server has timeouts, graceful shutdown, slog logging and a configurable
+    PORT.
+
+  Frontend (Vite + React + TypeScript)
+  - Code is split into src/api (typed client with type guards and ApiError,
+    which covers backend, network and unexpected cases), src/components and
+    src/lib (parser, formatter, labels).
+  - Inputs are text fields with strict decimal parsing. Results are shown
+    rounded to 15 significant digits, without ever displaying "Infinity". A ref
+    counter discards responses from requests that were superseded.
+  - Accessibility is built in: live regions, aria-invalid/aria-describedby on
+    fields, and useId() for element ids.
+  - Tests use Vitest and Testing Library. Each layer is tested once: fetch is
+    mocked for the client, and the client module is mocked for components.
+
+  One mismatch: the Status section still has all three boxes unticked (Backend,
+  Frontend, Docker/README/PROMPTS.md), but your recent commits say the frontend
+  phase is done ("mark frontend phase as done"). The backend box may be out of
+  date too. If you want, I can draft the update for you to review.
+
+  What would you like to work on next? Based on the status list, that would
+  probably be Docker, the README and PROMPTS.md.
+
+✻ Sautéed for 12s · done 2:27 AM
+
+❯ yup update the boxes for front an back                                        
+
+  Searched for 1 pattern, read 1 file, ran 1 shell command (ctrl+o to expand)
+
+● Update(CLAUDE.md)
+  ⎿  Added 2 lines, removed 2 lines
+      162  - Doc comments on exported functions, types and components; sh
+           ort inline comments only where a decision isn't obvious (stale
+           -request counter, type guards, 15-digit formatting and its Inf
+           inity fallback).
+      163 
+      164  ## Status
+      165 -- [ ] Backend                                                 
+      166 -- [ ] Frontend                                                
+      165 +- [x] Backend                                                 
+      166 +- [x] Frontend                                                
+      167  - [ ] Docker, README, PROMPTS.md
+          \ No newline at end of file
+
+● I've ticked Backend and Frontend in the Status section of CLAUDE.md:165-166.
+  "Docker, README, PROMPTS.md" is still unticked, and I haven't committed
+  anything.
+
+  Your history already has commits called "mark backend done" (651e62a) and
+  "mark frontend phase as done" (a706009), yet both boxes were empty. One of
+  those commits, or a later one, probably lost the checkmarks. You might want to
+  look at git log -p -- CLAUDE.md before you commit this, so it doesn't happen
+  again.
+
+✻ Baked for 13s · done 2:27 AM
+
+❯ Add a multi-stage Dockerfile for the backend (small final image, non-root     
+  user), a multi-stage Dockerfile for the frontend that builds with Vite and    
+  serves the static files with nginx (SPA fallback to index.html, proxy /api to 
+  the backend service), and a docker-compose.yml at the root that runs both     
+  with one command, with a healthcheck on the backend's /healthz and the        
+  frontend depending on the backend being healthy. Add .dockerignore files so   
+  node_modules, coverage and build outputs are not copied. Then run docker      
+  compose up --build, verify GET /api/operations and a POST /api/calculate      
+  through the frontend container, and tell me the URL to open.                  
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Write(backend\Dockerfile)
+  ⎿  Wrote 27 lines to backend\Dockerfile
+       1 # syntax=docker/dockerfile:1
+       2 
+       3 # --- Build stage: compile a static binary ---
+       4 FROM golang:1.27-alpine AS build
+       5 WORKDIR /src
+       6 
+       7 # Standard library only, so there is no go.sum; copying go.mod f
+         irst still
+       8 # keeps the module layer cached when only source files change.
+       9 COPY go.mod ./
+     … +18 lines (ctrl+o to expand)
+
+● Write(backend\.dockerignore)
+  ⎿  Wrote 9 lines to backend\.dockerignore
+      1 # Only go.mod, cmd/ and internal/ are needed to build.
+      2 .git
+      3 Dockerfile
+      4 .dockerignore
+      5 *.md
+      6 *.out
+      7 coverage*
+      8 bin/
+      9 dist/
+
+● Write(frontend\Dockerfile)
+  ⎿  Wrote 20 lines to frontend\Dockerfile
+       1 # syntax=docker/dockerfile:1
+       2 
+       3 # --- Build stage: type-check and bundle with Vite ---
+       4 FROM node:26-alpine AS build
+       5 WORKDIR /app
+       6 
+       7 # Install from the lockfile first so dependencies stay cached ac
+         ross
+       8 # source-only changes.
+       9 COPY package.json package-lock.json ./
+     … +11 lines (ctrl+o to expand)
+
+● Write(frontend\nginx.conf)
+  ⎿  Wrote 30 lines to frontend\nginx.conf
+       1 server {
+       2     listen 80;
+       3     server_name _;
+       4     root /usr/share/nginx/html;
+       5 
+       6     # Same-origin proxy to the Go service, so the browser never
+         needs CORS.
+       7     # No trailing slash on proxy_pass: the /api/... path is forw
+         arded unchanged.
+       8     location /api/ {
+     … +22 lines (ctrl+o to expand)
+
+● Write(frontend\.dockerignore)
+  ⎿  Wrote 14 lines to frontend\.dockerignore
+       1 # Dependencies are installed inside the image with `npm ci`.
+       2 node_modules
+       3 # Build and test outputs.
+       4 dist
+       5 coverage
+       6 *.tsbuildinfo
+       7 # Local env files and tooling.
+       8 .env*
+       9 .git
+      10 .vscode
+     … +4 lines (ctrl+o to expand)
+
+● Write(docker-compose.yml)
+  ⎿  Wrote 24 lines to docker-compose.yml
+       1 services:
+       2   backend:
+       3     build: ./backend
+       4     environment:
+       5       PORT: "8080"
+       6     # Not published to the host: only reachable through the fron
+         tend's /api proxy.
+       7     expose:
+       8       - "8080"
+       9     healthcheck:
+     … +15 lines (ctrl+o to expand)
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The stack is running. Open http://localhost:3000.
+
+  I ran docker compose up --build and the API answers correctly through the
+  frontend container. The routes include v1, so the paths are /api/v1/operations
+  and /api/v1/calculate:
+
+  ┌─────────────────────────────┬───────────────────────────────────────────┐
+  │            Check            │                  Result                   │
+  ├─────────────────────────────┼───────────────────────────────────────────┤
+  │ GET /api/v1/operations      │ 200, all 7 operations with their arity    │
+  ├─────────────────────────────┼───────────────────────────────────────────┤
+  │ POST /api/v1/calculate      │ 200, "result": 5                          │
+  │ divide [10, 2]              │                                           │
+  ├─────────────────────────────┼───────────────────────────────────────────┤
+  │ POST /api/v1/calculate      │ 422 division_by_zero, in the JSON error   │
+  │ divide [1, 0]               │ envelope                                  │
+  ├─────────────────────────────┼───────────────────────────────────────────┤
+  │ GET /some/route (SPA        │ 200, serves index.html                    │
+  │ fallback)                   │                                           │
+  ├─────────────────────────────┼───────────────────────────────────────────┤
+  │ Backend healthcheck         │ Healthy; the frontend only started after  │
+  │                             │ the backend was healthy                   │
+  ├─────────────────────────────┼───────────────────────────────────────────┤
+  │ Backend user                │ uid=100(app), not root                    │
+  ├─────────────────────────────┼───────────────────────────────────────────┤
+  │ Image sizes                 │ backend 22.5 MB, frontend 92.9 MB         │
+  └─────────────────────────────┴───────────────────────────────────────────┘
+
+  What I added
+  - backend/Dockerfile: builds a static Go binary in golang:1.27-alpine, then
+    copies it into an alpine:3.22 image that runs as a non-root app user.
+    - I used Alpine instead of a smaller distroless or scratch image because
+      Alpine includes wget, which the healthcheck uses to call /healthz.
+    - Distroless would mean adding a health-probe flag to main.go, which is
+      production code and yours to write.
+  - frontend/Dockerfile: runs npm ci and npm run build in node:26-alpine, then
+    serves the built files with nginx:1.29-alpine. The build also type-checks
+    the tests.
+  - frontend/nginx.conf:
+    - Forwards /api/ paths to backend:8080 unchanged.
+    - Falls back to index.html for unknown paths, and sends it with no-cache so
+      a new deploy shows up immediately.
+    - Lets browsers cache the Vite files under /assets/ for a year, since their
+      names change with every build.
+  - docker-compose.yml:
+    - The backend has a healthcheck on /healthz and isn't published to your
+      machine; you reach it only through the frontend's /api proxy.
+    - The frontend waits until the backend is healthy.
+    - The frontend is published on port 3000, so it doesn't get confused with
+      the backend's 8080.
+  - .dockerignore files: keep node_modules, dist, coverage, .env* and .git out
+    of the images.
+
+  The containers are still running; docker compose down stops them. Nothing is
+  committed. Once you've reviewed this, you could tick the Docker part of the
+  Status checkbox, or I can do it.
+
+✻ Cogitated for 1m 17s · done 2:29 AM
+
+❯ Add a GitHub Actions workflow at .github/workflows/ci.yml that runs on push   
+  and pull_request with two jobs: backend (Go version from go.mod, gofmt check, 
+  go vet, go test -race with coverage) and frontend (Node LTS, npm ci, oxlint,  
+  tests with coverage, build). Use dependency caching. Do not add deploy        
+  steps.                                                                        
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Write(.github\workflows\ci.yml)
+  ⎿  Wrote 87 lines to .github\workflows\ci.yml
+      1 name: CI
+      2 
+      3 on:
+      4   push:
+      5   pull_request:
+      6 
+      7 # Read-only token: CI only checks code, it never writes to the re
+        po.
+      8 permissions:
+      9   contents: read
+     … +78 lines (ctrl+o to expand)
+
+● Workflow written; now running the same steps locally to check they pass
+  (backend in a Linux Go container since -race needs cgo, plus actionlint on the
+  YAML).
+
+  Ran 3 shell commands · 1 failed (ctrl+o to expand)
+
+● I added .github/workflows/ci.yml. I ran every step locally and they all pass,
+  but it hasn't run on GitHub yet, and nothing is committed.
+
+  Backend job
+  - Sets up Go from backend/go.mod (1.27.4).
+  - Fails with a list of files if gofmt -l finds anything, then runs go vet 
+    ./....
+  - Runs go test -race -covermode=atomic -coverprofile=coverage.out ./...,
+    prints the coverage total and uploads coverage.out as a build artifact.
+  - Caching: setup-go caches Go modules and build output. There's no go.sum
+    (standard library only), so the cache is keyed on go.mod; otherwise setup-go
+    complains about the missing file.
+
+  Frontend job
+  - Uses Node lts/* (currently 26, the same as your machine) and caches npm
+    based on package-lock.json.
+  - Runs npm ci, npm run lint (oxlint), npm run coverage and npm run build, then
+    uploads the coverage report as a build artifact.
+
+  I also made the GitHub token read-only, and a new push to the same branch
+  cancels the run already in progress. There are no deploy steps.
+
+  Local results
+
+  Check: gofmt / go vet
+  Result: Clean
+  ────────────────────────────────────────
+  Check: go test -race
+  Result: Passes: internal/calculator 100%, internal/api 98.0%, total 82.6%.
+    The total is lower because cmd/server has no tests (0%). I ran this in a
+    Linux golang:1.27 container, because -race needs a C compiler.
+  ────────────────────────────────────────
+  Check: oxlint
+  Result: Passes
+  ────────────────────────────────────────
+  Check: Vitest
+  Result: 177 tests in 6 files pass, 97.4% statement coverage
+  ────────────────────────────────────────
+  Check: npm run build
+  Result: Passes
+  ────────────────────────────────────────
+  Check: actionlint (checks the workflow file itself)
+  Result: No issues
+
+  On a branch with an open pull request, every push will start two runs, one for
+  the push and one for the pull request. That's what "on push and pull_request"
+  gives you. If you'd rather avoid it, limit push to branches: [main].
+
+✻ Baked for 1m 32s · done 2:33 AM
+
+❯ Run the backend and frontend test suites with coverage and write a short      
+  COVERAGE.md at the root with the current numbers per package/file, the exact  
+  commands to reproduce them (including how to open the HTML reports), and a    
+  one-line note on any uncovered lines and why.                                 
+
+● Bash(cd /c/Users/Santi/Documents/sezzle-calculator/backend && go test
+      -covermode=atomic -coverprofile=../coverage-tmp.out ./... && go tool cover
+      -func=../coverage-tm…)
+  ⎿          github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server
+      coverage: 0.0%
+     of statements
+     ok      github.com/RiUrrea/Sezzle_Calculator/backend/internal/api
+      1.718s  cov
+     … +15 lines (ctrl+o to expand)
+  ⎿  Created coverage-tmp.out +121
+        1 +mode: atomic                                                  
+        2 +github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          +o:21.2,22.36 2 0                                              
+        3 +github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          +o:23.3,25.1 2 0                                               
+        4 +github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          +o:32.2,33.16 2 0                                              
+        5 +github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          +o:34.3,35.1 1 0                                               
+        6 +github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          +o:37.2,44.1 1 0                                               
+        7 +github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          +o:46.2,48.1 2 0                                               
+        8 +github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          +o:51.2,52.12 2 0                                              
+        9 +github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          +o:53.3,55.1 2 0                                               
+       10 +github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          +o:57.2,57.9 1 0                                               
+       11 +github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          +o:59.3,59.13 1 0                                              
+       12 +github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          +o:63.3,63.9 1 0                                               
+       13 +github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          +o:66.2,69.50 4 0                                              
+       14 +github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          +o:70.3,71.1 1 0                                               
+       15 +github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          +o:74.2,74.77 1 0                                              
+       16 +github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          +o:75.3,76.1 1 0                                               
+       17 +github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          +o:77.2,78.12 2 0                                              
+       18 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:71.2,72.29 2 1                               
+       19 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:73.3,74.1 1 7                                
+       20 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:75.2,75.10 1 1                               
+       21 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:81.2,82.29 2 4                               
+       22 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:83.3,84.1 1 28                               
+       23 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:85.2,85.12 1 4                               
+       24 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:106.2,107.9 2 115                            
+       25 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:108.3,109.1 1 6                              
+       26 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:110.2,110.30 1 109                           
+       27 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:111.3,112.1 1 22                             
+       28 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:113.2,113.56 1 87                            
+       29 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:114.3,115.1 1 13                             
+       30 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:117.2,118.16 2 74                            
+       31 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:119.3,120.1 1 68                             
+       32 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:121.2,121.16 1 74                            
+       33 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:122.3,123.1 1 18                             
+       34 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:124.2,124.20 1 56                            
+       35 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:128.2,130.49 1 6                             
+       36 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:130.51,130.73 1 65                           
+       37 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:135.2,137.49 1 1                             
+       38 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:137.51,137.67 1 9                            
+       39 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:141.48,141.67 1 9                            
+       40 +github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          +or/calculator.go:142.48,142.67 1 7                            
+     … +81 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+● Bash(npx vitest run --coverage --coverage.reporter=json-summary
+      --coverage.reporter=json --coverage.reportsDirectory=../cov-tmp >/dev/null
+      2>&1; node -e '
+      const s=re…)
+  ⎿  total 97.36 92.85 100 100
+     C:\Users\Santi\Documents\sezzle-calculator\frontend\src\App.tsx 100 10
+     0 100 100
+     … +35 lines (ctrl+o to expand)
+  ⎿  Created cov-tmp\coverage-final.json +7
+      1 +{"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        +\App.tsx": {"path":"C:\\Users\\Santi\\Documents\\sezzle-calculat
+        +or\\frontend\\src\\App.tsx","statementMap":{"0":{"start":{"line"
+        +:4,"column":2},"end":{"line":8,"column":null}}},"fnMap":{"0":{"n
+        +ame":"App","decl":{"start":{"line":3,"column":9},"end":{"line":3
+        +,"column":15}},"loc":{"start":{"line":3,"column":15},"end":{"lin
+        +e":10,"column":null}},"line":3}},"branchMap":{},"s":{"0":1},"f":
+        +{"0":1},"b":{},"meta":{"lastBranch":0,"lastFunction":1,"lastStat
+        +ement":1,"seen":{"f:3:9:3:15":0,"s:4:2:8:Infinity":0},"fnNames":
+        +{}}}                                                            
+      2 +,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        +\api\\client.ts": {"path":"C:\\Users\\Santi\\Documents\\sezzle-c
+        +alculator\\frontend\\src\\api\\client.ts","statementMap":{"0":{"
+        +start":{"line":2,"column":24},"end":{"line":2,"column":null}},"1
+        +":{"start":{"line":43,"column":4},"end":{"line":43,"column":null
+        +}},"2":{"start":{"line":44,"column":4},"end":{"line":44,"column"
+        +:null}},"3":{"start":{"line":45,"column":4},"end":{"line":45,"co
+        +lumn":null}},"4":{"start":{"line":46,"column":4},"end":{"line":4
+        +6,"column":null}},"5":{"start":{"line":47,"column":4},"end":{"li
+        +ne":47,"column":null}},"6":{"start":{"line":51,"column":24},"end
+        +":{"line":51,"column":null}},"7":{"start":{"line":52,"column":27
+        +},"end":{"line":52,"column":null}},"8":{"start":{"line":56,"colu
+        +mn":27},"end":{"line":56,"column":null}},"9":{"start":{"line":57
+        +,"column":2},"end":{"line":59,"column":null}},"10":{"start":{"li
+        +ne":58,"column":4},"end":{"line":58,"column":null}},"11":{"start
+        +":{"line":60,"column":2},"end":{"line":60,"column":null}},"12":{
+        +"start":{"line":65,"column":27},"end":{"line":69,"column":null}}
+        +,"13":{"start":{"line":70,"column":2},"end":{"line":72,"column":
+        +null}},"14":{"start":{"line":71,"column":4},"end":{"line":71,"co
+        +lumn":null}},"15":{"start":{"line":73,"column":2},"end":{"line":
+        +73,"column":null}},"16":{"start":{"line":81,"column":2},"end":{"
+        +line":85,"column":null}},"17":{"start":{"line":82,"column":4},"e
+        +nd":{"line":82,"column":null}},"18":{"start":{"line":84,"column"
+        +:4},"end":{"line":84,"column":null}},"19":{"start":{"line":87,"c
+        +olumn":15},"end":{"line":87,"column":null}},"20":{"start":{"line
+        +":89,"column":2},"end":{"line":97,"column":null}},"21":{"start":
+        +{"line":90,"column":4},"end":{"line":95,"column":null}},"22":{"s
+        +tart":{"line":91,"column":6},"end":{"line":94,"column":null}},"2
+        +3":{"start":{"line":96,"column":4},"end":{"line":96,"column":nul
+        +l}},"24":{"start":{"line":98,"column":2},"end":{"line":100,"colu
+        +mn":null}},"25":{"start":{"line":99,"column":4},"end":{"line":99
+        +,"column":null}} … [+8201 chars]                                
+      3 +,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        +\components\\Calculator.tsx": {"path":"C:\\Users\\Santi\\Documen
+        +ts\\sezzle-calculator\\frontend\\src\\components\\Calculator.tsx
+        +","statementMap":{"0":{"start":{"line":10,"column":57},"end":{"l
+        +ine":14,"column":null}},"1":{"start":{"line":17,"column":30},"en
+        +d":{"line":17,"column":null}},"2":{"start":{"line":25,"column":3
+        +8},"end":{"line":25,"column":null}},"3":{"start":{"line":26,"col
+        +umn":36},"end":{"line":26,"column":null}},"4":{"start":{"line":2
+        +7,"column":40},"end":{"line":27,"column":null}},"5":{"start":{"l
+        +ine":28,"column":34},"end":{"line":28,"column":null}},"6":{"star
+        +t":{"line":29,"column":30},"end":{"line":29,"column":null}},"7":
+        +{"start":{"line":30,"column":40},"end":{"line":30,"column":null}
+        +},"8":{"start":{"line":31,"column":30},"end":{"line":31,"column"
+        +:null}},"9":{"start":{"line":32,"column":36},"end":{"line":32,"c
+        +olumn":null}},"10":{"start":{"line":33,"column":32},"end":{"line
+        +":33,"column":null}},"11":{"start":{"line":37,"column":24},"end"
+        +:{"line":37,"column":null}},"12":{"start":{"line":39,"column":19
+        +},"end":{"line":39,"column":25}},"13":{"start":{"line":43,"colum
+        +n":2},"end":{"line":62,"column":null}},"14":{"start":{"line":44,
+        +"column":17},"end":{"line":44,"column":null}},"15":{"start":{"li
+        +ne":45,"column":4},"end":{"line":58,"column":null}},"16":{"start
+        +":{"line":47,"column":8},"end":{"line":47,"column":null}},"17":{
+        +"start":{"line":47,"column":21},"end":{"line":47,"column":null}}
+        +,"18":{"start":{"line":48,"column":8},"end":{"line":48,"column":
+        +null}},"19":{"start":{"line":49,"column":8},"end":{"line":52,"co
+        +lumn":null}},"20":{"start":{"line":50,"column":10},"end":{"line"
+        +:50,"column":null}},"21":{"start":{"line":51,"column":10},"end":
+        +{"line":51,"column":null}},"22":{"start":{"line":55,"column":8},
+        +"end":{"line":55,"column":null}},"23":{"start":{"line":55,"colum
+        +n":21},"end":{"line":55,"column":null}},"24":{"start":{"line":56
+        +,"column":8},"end":{"line":56,"column":null}},"25":{"start":{"li
+        +ne":59,"column": … [+21197 chars]                               
+      4 +,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        +\lib\\formatResult.ts": {"path":"C:\\Users\\Santi\\Documents\\se
+        +zzle-calculator\\frontend\\src\\lib\\formatResult.ts","statement
+        +Map":{"0":{"start":{"line":4,"column":27},"end":{"line":4,"colum
+        +n":null}},"1":{"start":{"line":11,"column":18},"end":{"line":11,
+        +"column":null}},"2":{"start":{"line":14,"column":2},"end":{"line
+        +":14,"column":null}}},"fnMap":{"0":{"name":"formatResult","decl"
+        +:{"start":{"line":10,"column":16},"end":{"line":10,"column":29}}
+        +,"loc":{"start":{"line":10,"column":52},"end":{"line":15,"column
+        +":null}},"line":10}},"branchMap":{"0":{"loc":{"start":{"line":14
+        +,"column":16},"end":{"line":14,"column":58}},"type":"cond-expr",
+        +"locations":[{"start":{"line":14,"column":43},"end":{"line":14,"
+        +column":53}},{"start":{"line":14,"column":53},"end":{"line":14,"
+        +column":58}}],"line":14}},"s":{"0":3,"1":31,"2":31},"f":{"0":31}
+        +,"b":{"0":[29,2]},"meta":{"lastBranch":1,"lastFunction":1,"lastS
+        +tatement":3,"seen":{"s:4:27:4:Infinity":0,"f:10:16:10:29":0,"s:1
+        +1:18:11:Infinity":1,"s:14:2:14:Infinity":2,"b:14:43:14:53:14:53:
+        +14:58":0},"fnNames":{}}}                                        
+      5 +,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        +\lib\\operationLabels.ts": {"path":"C:\\Users\\Santi\\Documents\
+        +\sezzle-calculator\\frontend\\src\\lib\\operationLabels.ts","sta
+        +tementMap":{"0":{"start":{"line":3,"column":59},"end":{"line":11
+        +,"column":null}},"1":{"start":{"line":13,"column":68},"end":{"li
+        +ne":21,"column":null}},"2":{"start":{"line":28,"column":2},"end"
+        +:{"line":28,"column":null}},"3":{"start":{"line":37,"column":2},
+        +"end":{"line":39,"column":null}},"4":{"start":{"line":38,"column
+        +":4},"end":{"line":38,"column":null}},"5":{"start":{"line":40,"c
+        +olumn":2},"end":{"line":40,"column":null}},"6":{"start":{"line":
+        +40,"column":49},"end":{"line":40,"column":67}}},"fnMap":{"0":{"n
+        +ame":"operationLabel","decl":{"start":{"line":27,"column":16},"e
+        +nd":{"line":27,"column":31}},"loc":{"start":{"line":27,"column":
+        +53},"end":{"line":29,"column":null}},"line":27},"1":{"name":"ope
+        +randLabels","decl":{"start":{"line":36,"column":16},"end":{"line
+        +":36,"column":30}},"loc":{"start":{"line":36,"column":78},"end":
+        +{"line":41,"column":null}},"line":36},"2":{"name":"(anonymous_2)
+        +","decl":{"start":{"line":40,"column":36},"end":{"line":40,"colu
+        +mn":40}},"loc":{"start":{"line":40,"column":49},"end":{"line":40
+        +,"column":67}},"line":40}},"branchMap":{"0":{"loc":{"start":{"li
+        +ne":28,"column":9},"end":{"line":28,"column":null}},"type":"cond
+        +-expr","locations":[{"start":{"line":28,"column":49},"end":{"lin
+        +e":28,"column":74}},{"start":{"line":28,"column":74},"end":{"lin
+        +e":28,"column":null}}],"line":28},"1":{"loc":{"start":{"line":37
+        +,"column":2},"end":{"line":39,"column":null}},"type":"if","locat
+        +ions":[{"start":{"line":37,"column":2},"end":{"line":39,"column"
+        +:null}},{"start":{},"end":{}}],"line":37},"2":{"loc":{"start":{"
+        +line":37,"column":6},"end":{"line":37,"column":84}},"type":"bina
+        +ry-expr","locations":[{"start":{"line":37,"column":6},"end":{"li
+        +ne":37,"column":45}},{"start":{"line":37,"column":45},"end":{"li
+        +ne":37,"column":84}}],"line":37}},"s":{"0":3,"1":3,"2":1357,"3":
+        +220,"4":199,"5": … [+508 chars]                                 
+      6 +,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        +\lib\\parseOperand.ts": {"path":"C:\\Users\\Santi\\Documents\\se
+        +zzle-calculator\\frontend\\src\\lib\\parseOperand.ts","statement
+        +Map":{"0":{"start":{"line":9,"column":22},"end":{"line":9,"colum
+        +n":null}},"1":{"start":{"line":16,"column":15},"end":{"line":16,
+        +"column":null}},"2":{"start":{"line":17,"column":2},"end":{"line
+        +":19,"column":null}},"3":{"start":{"line":18,"column":4},"end":{
+        +"line":18,"column":null}},"4":{"start":{"line":20,"column":2},"e
+        +nd":{"line":22,"column":null}},"5":{"start":{"line":21,"column":
+        +4},"end":{"line":21,"column":null}},"6":{"start":{"line":23,"col
+        +umn":16},"end":{"line":23,"column":null}},"7":{"start":{"line":2
+        +4,"column":2},"end":{"line":26,"column":null}},"8":{"start":{"li
+        +ne":25,"column":4},"end":{"line":25,"column":null}},"9":{"start"
+        +:{"line":27,"column":2},"end":{"line":27,"column":null}}},"fnMap
+        +":{"0":{"name":"parseOperand","decl":{"start":{"line":15,"column
+        +":16},"end":{"line":15,"column":29}},"loc":{"start":{"line":15,"
+        +column":57},"end":{"line":28,"column":null}},"line":15}},"branch
+        +Map":{"0":{"loc":{"start":{"line":17,"column":2},"end":{"line":1
+        +9,"column":null}},"type":"if","locations":[{"start":{"line":17,"
+        +column":2},"end":{"line":19,"column":null}},{"start":{},"end":{}
+        +}],"line":17},"1":{"loc":{"start":{"line":20,"column":2},"end":{
+        +"line":22,"column":null}},"type":"if","locations":[{"start":{"li
+        +ne":20,"column":2},"end":{"line":22,"column":null}},{"start":{},
+        +"end":{}}],"line":20},"2":{"loc":{"start":{"line":24,"column":2}
+        +,"end":{"line":26,"column":null}},"type":"if","locations":[{"sta
+        +rt":{"line":24,"column":2},"end":{"line":26,"column":null}},{"st
+        +art":{},"end":{}}],"line":24}},"s":{"0":3,"1":91,"2":91,"3":7,"4
+        +":84,"5":12,"6":72,"7":72,"8":3,"9":69},"f":{"0":91},"b":{"0":[7
+        +,84],"1":[12,72],"2":[3,69]},"meta":{"lastBranch":3,"lastFunctio
+        +n":1,"lastStatement":10,"seen":{"s:9:22:9:Infinity":0,"f:15:16:1
+        +5:29":0,"s:16:15:16:Infinity":1,"b:17:2:19:Infinity:undefined:un
+        +defined:undefine … [+341 chars]                                 
+      7 +}                                                               
+  ⎿  Created cov-tmp\coverage-summary.json +8
+      1 +{"total": {"lines":{"total":136,"covered":136,"skipped":0,"pct":
+        +100},"statements":{"total":152,"covered":148,"skipped":0,"pct":9
+        +7.36},"functions":{"total":41,"covered":41,"skipped":0,"pct":100
+        +},"branches":{"total":98,"covered":91,"skipped":0,"pct":92.85},"
+        +branchesTrue":{"total":0,"covered":0,"skipped":0,"pct":100}}    
+      2 +,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        +\App.tsx": {"lines":{"total":1,"covered":1,"skipped":0,"pct":100
+        +},"functions":{"total":1,"covered":1,"skipped":0,"pct":100},"sta
+        +tements":{"total":1,"covered":1,"skipped":0,"pct":100},"branches
+        +":{"total":0,"covered":0,"skipped":0,"pct":100}}                
+      3 +,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        +\api\\client.ts": {"lines":{"total":36,"covered":36,"skipped":0,
+        +"pct":100},"functions":{"total":11,"covered":11,"skipped":0,"pct
+        +":100},"statements":{"total":36,"covered":36,"skipped":0,"pct":1
+        +00},"branches":{"total":30,"covered":30,"skipped":0,"pct":100}} 
+      4 +,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        +\components\\Calculator.tsx": {"lines":{"total":80,"covered":80,
+        +"skipped":0,"pct":100},"functions":{"total":24,"covered":24,"ski
+        +pped":0,"pct":100},"statements":{"total":95,"covered":91,"skippe
+        +d":0,"pct":95.78},"branches":{"total":54,"covered":47,"skipped":
+        +0,"pct":87.03}}                                                 
+      5 +,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        +\lib\\formatResult.ts": {"lines":{"total":3,"covered":3,"skipped
+        +":0,"pct":100},"functions":{"total":1,"covered":1,"skipped":0,"p
+        +ct":100},"statements":{"total":3,"covered":3,"skipped":0,"pct":1
+        +00},"branches":{"total":2,"covered":2,"skipped":0,"pct":100}}   
+      6 +,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        +\lib\\operationLabels.ts": {"lines":{"total":6,"covered":6,"skip
+        +ped":0,"pct":100},"functions":{"total":3,"covered":3,"skipped":0
+        +,"pct":100},"statements":{"total":7,"covered":7,"skipped":0,"pct
+        +":100},"branches":{"total":6,"covered":6,"skipped":0,"pct":100}}
+      7 +,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        +\lib\\parseOperand.ts": {"lines":{"total":10,"covered":10,"skipp
+        +ed":0,"pct":100},"functions":{"total":1,"covered":1,"skipped":0,
+        +"pct":100},"statements":{"total":10,"covered":10,"skipped":0,"pc
+        +t":100},"branches":{"total":6,"covered":6,"skipped":0,"pct":100}
+        +}                                                               
+      8 +}                                                               
+  ⎿  (timeout 5m)
+
+● Bash(cd /c/Users/Santi/Documents/sezzle-calculator && sed -n
+      '40,60p;76,100p;165,170p;194,199p' frontend/src/components/Calculator.tsx;
+      rm -rf cov-tmp coverage-tmp.o…)
+  ⎿    // Bumping loadAttempt (Retry) re-runs this effect. `active` drops t
+     he
+       // response if the effect was cleaned up first (unmount, StrictMode
+     … +55 lines (ctrl+o to expand)
+  ⎿  Deleted cov-tmp\coverage-final.json -7
+      1 -{"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        -\App.tsx": {"path":"C:\\Users\\Santi\\Documents\\sezzle-calculat
+        -or\\frontend\\src\\App.tsx","statementMap":{"0":{"start":{"line"
+        -:4,"column":2},"end":{"line":8,"column":null}}},"fnMap":{"0":{"n
+        -ame":"App","decl":{"start":{"line":3,"column":9},"end":{"line":3
+        -,"column":15}},"loc":{"start":{"line":3,"column":15},"end":{"lin
+        -e":10,"column":null}},"line":3}},"branchMap":{},"s":{"0":1},"f":
+        -{"0":1},"b":{},"meta":{"lastBranch":0,"lastFunction":1,"lastStat
+        -ement":1,"seen":{"f:3:9:3:15":0,"s:4:2:8:Infinity":0},"fnNames":
+        -{}}}                                                            
+      2 -,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        -\api\\client.ts": {"path":"C:\\Users\\Santi\\Documents\\sezzle-c
+        -alculator\\frontend\\src\\api\\client.ts","statementMap":{"0":{"
+        -start":{"line":2,"column":24},"end":{"line":2,"column":null}},"1
+        -":{"start":{"line":43,"column":4},"end":{"line":43,"column":null
+        -}},"2":{"start":{"line":44,"column":4},"end":{"line":44,"column"
+        -:null}},"3":{"start":{"line":45,"column":4},"end":{"line":45,"co
+        -lumn":null}},"4":{"start":{"line":46,"column":4},"end":{"line":4
+        -6,"column":null}},"5":{"start":{"line":47,"column":4},"end":{"li
+        -ne":47,"column":null}},"6":{"start":{"line":51,"column":24},"end
+        -":{"line":51,"column":null}},"7":{"start":{"line":52,"column":27
+        -},"end":{"line":52,"column":null}},"8":{"start":{"line":56,"colu
+        -mn":27},"end":{"line":56,"column":null}},"9":{"start":{"line":57
+        -,"column":2},"end":{"line":59,"column":null}},"10":{"start":{"li
+        -ne":58,"column":4},"end":{"line":58,"column":null}},"11":{"start
+        -":{"line":60,"column":2},"end":{"line":60,"column":null}},"12":{
+        -"start":{"line":65,"column":27},"end":{"line":69,"column":null}}
+        -,"13":{"start":{"line":70,"column":2},"end":{"line":72,"column":
+        -null}},"14":{"start":{"line":71,"column":4},"end":{"line":71,"co
+        -lumn":null}},"15":{"start":{"line":73,"column":2},"end":{"line":
+        -73,"column":null}},"16":{"start":{"line":81,"column":2},"end":{"
+        -line":85,"column":null}},"17":{"start":{"line":82,"column":4},"e
+        -nd":{"line":82,"column":null}},"18":{"start":{"line":84,"column"
+        -:4},"end":{"line":84,"column":null}},"19":{"start":{"line":87,"c
+        -olumn":15},"end":{"line":87,"column":null}},"20":{"start":{"line
+        -":89,"column":2},"end":{"line":97,"column":null}},"21":{"start":
+        -{"line":90,"column":4},"end":{"line":95,"column":null}},"22":{"s
+        -tart":{"line":91,"column":6},"end":{"line":94,"column":null}},"2
+        -3":{"start":{"line":96,"column":4},"end":{"line":96,"column":nul
+        -l}},"24":{"start":{"line":98,"column":2},"end":{"line":100,"colu
+        -mn":null}},"25":{"start":{"line":99,"column":4},"end":{"line":99
+        -,"column":null}} … [+8201 chars]                                
+      3 -,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        -\components\\Calculator.tsx": {"path":"C:\\Users\\Santi\\Documen
+        -ts\\sezzle-calculator\\frontend\\src\\components\\Calculator.tsx
+        -","statementMap":{"0":{"start":{"line":10,"column":57},"end":{"l
+        -ine":14,"column":null}},"1":{"start":{"line":17,"column":30},"en
+        -d":{"line":17,"column":null}},"2":{"start":{"line":25,"column":3
+        -8},"end":{"line":25,"column":null}},"3":{"start":{"line":26,"col
+        -umn":36},"end":{"line":26,"column":null}},"4":{"start":{"line":2
+        -7,"column":40},"end":{"line":27,"column":null}},"5":{"start":{"l
+        -ine":28,"column":34},"end":{"line":28,"column":null}},"6":{"star
+        -t":{"line":29,"column":30},"end":{"line":29,"column":null}},"7":
+        -{"start":{"line":30,"column":40},"end":{"line":30,"column":null}
+        -},"8":{"start":{"line":31,"column":30},"end":{"line":31,"column"
+        -:null}},"9":{"start":{"line":32,"column":36},"end":{"line":32,"c
+        -olumn":null}},"10":{"start":{"line":33,"column":32},"end":{"line
+        -":33,"column":null}},"11":{"start":{"line":37,"column":24},"end"
+        -:{"line":37,"column":null}},"12":{"start":{"line":39,"column":19
+        -},"end":{"line":39,"column":25}},"13":{"start":{"line":43,"colum
+        -n":2},"end":{"line":62,"column":null}},"14":{"start":{"line":44,
+        -"column":17},"end":{"line":44,"column":null}},"15":{"start":{"li
+        -ne":45,"column":4},"end":{"line":58,"column":null}},"16":{"start
+        -":{"line":47,"column":8},"end":{"line":47,"column":null}},"17":{
+        -"start":{"line":47,"column":21},"end":{"line":47,"column":null}}
+        -,"18":{"start":{"line":48,"column":8},"end":{"line":48,"column":
+        -null}},"19":{"start":{"line":49,"column":8},"end":{"line":52,"co
+        -lumn":null}},"20":{"start":{"line":50,"column":10},"end":{"line"
+        -:50,"column":null}},"21":{"start":{"line":51,"column":10},"end":
+        -{"line":51,"column":null}},"22":{"start":{"line":55,"column":8},
+        -"end":{"line":55,"column":null}},"23":{"start":{"line":55,"colum
+        -n":21},"end":{"line":55,"column":null}},"24":{"start":{"line":56
+        -,"column":8},"end":{"line":56,"column":null}},"25":{"start":{"li
+        -ne":59,"column": … [+21197 chars]                               
+      4 -,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        -\lib\\formatResult.ts": {"path":"C:\\Users\\Santi\\Documents\\se
+        -zzle-calculator\\frontend\\src\\lib\\formatResult.ts","statement
+        -Map":{"0":{"start":{"line":4,"column":27},"end":{"line":4,"colum
+        -n":null}},"1":{"start":{"line":11,"column":18},"end":{"line":11,
+        -"column":null}},"2":{"start":{"line":14,"column":2},"end":{"line
+        -":14,"column":null}}},"fnMap":{"0":{"name":"formatResult","decl"
+        -:{"start":{"line":10,"column":16},"end":{"line":10,"column":29}}
+        -,"loc":{"start":{"line":10,"column":52},"end":{"line":15,"column
+        -":null}},"line":10}},"branchMap":{"0":{"loc":{"start":{"line":14
+        -,"column":16},"end":{"line":14,"column":58}},"type":"cond-expr",
+        -"locations":[{"start":{"line":14,"column":43},"end":{"line":14,"
+        -column":53}},{"start":{"line":14,"column":53},"end":{"line":14,"
+        -column":58}}],"line":14}},"s":{"0":3,"1":31,"2":31},"f":{"0":31}
+        -,"b":{"0":[29,2]},"meta":{"lastBranch":1,"lastFunction":1,"lastS
+        -tatement":3,"seen":{"s:4:27:4:Infinity":0,"f:10:16:10:29":0,"s:1
+        -1:18:11:Infinity":1,"s:14:2:14:Infinity":2,"b:14:43:14:53:14:53:
+        -14:58":0},"fnNames":{}}}                                        
+      5 -,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        -\lib\\operationLabels.ts": {"path":"C:\\Users\\Santi\\Documents\
+        -\sezzle-calculator\\frontend\\src\\lib\\operationLabels.ts","sta
+        -tementMap":{"0":{"start":{"line":3,"column":59},"end":{"line":11
+        -,"column":null}},"1":{"start":{"line":13,"column":68},"end":{"li
+        -ne":21,"column":null}},"2":{"start":{"line":28,"column":2},"end"
+        -:{"line":28,"column":null}},"3":{"start":{"line":37,"column":2},
+        -"end":{"line":39,"column":null}},"4":{"start":{"line":38,"column
+        -":4},"end":{"line":38,"column":null}},"5":{"start":{"line":40,"c
+        -olumn":2},"end":{"line":40,"column":null}},"6":{"start":{"line":
+        -40,"column":49},"end":{"line":40,"column":67}}},"fnMap":{"0":{"n
+        -ame":"operationLabel","decl":{"start":{"line":27,"column":16},"e
+        -nd":{"line":27,"column":31}},"loc":{"start":{"line":27,"column":
+        -53},"end":{"line":29,"column":null}},"line":27},"1":{"name":"ope
+        -randLabels","decl":{"start":{"line":36,"column":16},"end":{"line
+        -":36,"column":30}},"loc":{"start":{"line":36,"column":78},"end":
+        -{"line":41,"column":null}},"line":36},"2":{"name":"(anonymous_2)
+        -","decl":{"start":{"line":40,"column":36},"end":{"line":40,"colu
+        -mn":40}},"loc":{"start":{"line":40,"column":49},"end":{"line":40
+        -,"column":67}},"line":40}},"branchMap":{"0":{"loc":{"start":{"li
+        -ne":28,"column":9},"end":{"line":28,"column":null}},"type":"cond
+        --expr","locations":[{"start":{"line":28,"column":49},"end":{"lin
+        -e":28,"column":74}},{"start":{"line":28,"column":74},"end":{"lin
+        -e":28,"column":null}}],"line":28},"1":{"loc":{"start":{"line":37
+        -,"column":2},"end":{"line":39,"column":null}},"type":"if","locat
+        -ions":[{"start":{"line":37,"column":2},"end":{"line":39,"column"
+        -:null}},{"start":{},"end":{}}],"line":37},"2":{"loc":{"start":{"
+        -line":37,"column":6},"end":{"line":37,"column":84}},"type":"bina
+        -ry-expr","locations":[{"start":{"line":37,"column":6},"end":{"li
+        -ne":37,"column":45}},{"start":{"line":37,"column":45},"end":{"li
+        -ne":37,"column":84}}],"line":37}},"s":{"0":3,"1":3,"2":1357,"3":
+        -220,"4":199,"5": … [+508 chars]                                 
+      6 -,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        -\lib\\parseOperand.ts": {"path":"C:\\Users\\Santi\\Documents\\se
+        -zzle-calculator\\frontend\\src\\lib\\parseOperand.ts","statement
+        -Map":{"0":{"start":{"line":9,"column":22},"end":{"line":9,"colum
+        -n":null}},"1":{"start":{"line":16,"column":15},"end":{"line":16,
+        -"column":null}},"2":{"start":{"line":17,"column":2},"end":{"line
+        -":19,"column":null}},"3":{"start":{"line":18,"column":4},"end":{
+        -"line":18,"column":null}},"4":{"start":{"line":20,"column":2},"e
+        -nd":{"line":22,"column":null}},"5":{"start":{"line":21,"column":
+        -4},"end":{"line":21,"column":null}},"6":{"start":{"line":23,"col
+        -umn":16},"end":{"line":23,"column":null}},"7":{"start":{"line":2
+        -4,"column":2},"end":{"line":26,"column":null}},"8":{"start":{"li
+        -ne":25,"column":4},"end":{"line":25,"column":null}},"9":{"start"
+        -:{"line":27,"column":2},"end":{"line":27,"column":null}}},"fnMap
+        -":{"0":{"name":"parseOperand","decl":{"start":{"line":15,"column
+        -":16},"end":{"line":15,"column":29}},"loc":{"start":{"line":15,"
+        -column":57},"end":{"line":28,"column":null}},"line":15}},"branch
+        -Map":{"0":{"loc":{"start":{"line":17,"column":2},"end":{"line":1
+        -9,"column":null}},"type":"if","locations":[{"start":{"line":17,"
+        -column":2},"end":{"line":19,"column":null}},{"start":{},"end":{}
+        -}],"line":17},"1":{"loc":{"start":{"line":20,"column":2},"end":{
+        -"line":22,"column":null}},"type":"if","locations":[{"start":{"li
+        -ne":20,"column":2},"end":{"line":22,"column":null}},{"start":{},
+        -"end":{}}],"line":20},"2":{"loc":{"start":{"line":24,"column":2}
+        -,"end":{"line":26,"column":null}},"type":"if","locations":[{"sta
+        -rt":{"line":24,"column":2},"end":{"line":26,"column":null}},{"st
+        -art":{},"end":{}}],"line":24}},"s":{"0":3,"1":91,"2":91,"3":7,"4
+        -":84,"5":12,"6":72,"7":72,"8":3,"9":69},"f":{"0":91},"b":{"0":[7
+        -,84],"1":[12,72],"2":[3,69]},"meta":{"lastBranch":3,"lastFunctio
+        -n":1,"lastStatement":10,"seen":{"s:9:22:9:Infinity":0,"f:15:16:1
+        -5:29":0,"s:16:15:16:Infinity":1,"b:17:2:19:Infinity:undefined:un
+        -defined:undefine … [+341 chars]                                 
+      7 -}                                                               
+  ⎿  Deleted cov-tmp\coverage-summary.json -8
+      1 -{"total": {"lines":{"total":136,"covered":136,"skipped":0,"pct":
+        -100},"statements":{"total":152,"covered":148,"skipped":0,"pct":9
+        -7.36},"functions":{"total":41,"covered":41,"skipped":0,"pct":100
+        -},"branches":{"total":98,"covered":91,"skipped":0,"pct":92.85},"
+        -branchesTrue":{"total":0,"covered":0,"skipped":0,"pct":100}}    
+      2 -,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        -\App.tsx": {"lines":{"total":1,"covered":1,"skipped":0,"pct":100
+        -},"functions":{"total":1,"covered":1,"skipped":0,"pct":100},"sta
+        -tements":{"total":1,"covered":1,"skipped":0,"pct":100},"branches
+        -":{"total":0,"covered":0,"skipped":0,"pct":100}}                
+      3 -,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        -\api\\client.ts": {"lines":{"total":36,"covered":36,"skipped":0,
+        -"pct":100},"functions":{"total":11,"covered":11,"skipped":0,"pct
+        -":100},"statements":{"total":36,"covered":36,"skipped":0,"pct":1
+        -00},"branches":{"total":30,"covered":30,"skipped":0,"pct":100}} 
+      4 -,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        -\components\\Calculator.tsx": {"lines":{"total":80,"covered":80,
+        -"skipped":0,"pct":100},"functions":{"total":24,"covered":24,"ski
+        -pped":0,"pct":100},"statements":{"total":95,"covered":91,"skippe
+        -d":0,"pct":95.78},"branches":{"total":54,"covered":47,"skipped":
+        -0,"pct":87.03}}                                                 
+      5 -,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        -\lib\\formatResult.ts": {"lines":{"total":3,"covered":3,"skipped
+        -":0,"pct":100},"functions":{"total":1,"covered":1,"skipped":0,"p
+        -ct":100},"statements":{"total":3,"covered":3,"skipped":0,"pct":1
+        -00},"branches":{"total":2,"covered":2,"skipped":0,"pct":100}}   
+      6 -,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        -\lib\\operationLabels.ts": {"lines":{"total":6,"covered":6,"skip
+        -ped":0,"pct":100},"functions":{"total":3,"covered":3,"skipped":0
+        -,"pct":100},"statements":{"total":7,"covered":7,"skipped":0,"pct
+        -":100},"branches":{"total":6,"covered":6,"skipped":0,"pct":100}}
+      7 -,"C:\\Users\\Santi\\Documents\\sezzle-calculator\\frontend\\src\
+        -\lib\\parseOperand.ts": {"lines":{"total":10,"covered":10,"skipp
+        -ed":0,"pct":100},"functions":{"total":1,"covered":1,"skipped":0,
+        -"pct":100},"statements":{"total":10,"covered":10,"skipped":0,"pc
+        -t":100},"branches":{"total":6,"covered":6,"skipped":0,"pct":100}
+        -}                                                               
+      8 -}                                                               
+  ⎿  Deleted coverage-tmp.out -121
+        1 -mode: atomic                                                  
+        2 -github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          -o:21.2,22.36 2 0                                              
+        3 -github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          -o:23.3,25.1 2 0                                               
+        4 -github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          -o:32.2,33.16 2 0                                              
+        5 -github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          -o:34.3,35.1 1 0                                               
+        6 -github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          -o:37.2,44.1 1 0                                               
+        7 -github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          -o:46.2,48.1 2 0                                               
+        8 -github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          -o:51.2,52.12 2 0                                              
+        9 -github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          -o:53.3,55.1 2 0                                               
+       10 -github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          -o:57.2,57.9 1 0                                               
+       11 -github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          -o:59.3,59.13 1 0                                              
+       12 -github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          -o:63.3,63.9 1 0                                               
+       13 -github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          -o:66.2,69.50 4 0                                              
+       14 -github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          -o:70.3,71.1 1 0                                               
+       15 -github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          -o:74.2,74.77 1 0                                              
+       16 -github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          -o:75.3,76.1 1 0                                               
+       17 -github.com/RiUrrea/Sezzle_Calculator/backend/cmd/server/main.g
+          -o:77.2,78.12 2 0                                              
+       18 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:71.2,72.29 2 1                               
+       19 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:73.3,74.1 1 7                                
+       20 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:75.2,75.10 1 1                               
+       21 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:81.2,82.29 2 4                               
+       22 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:83.3,84.1 1 28                               
+       23 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:85.2,85.12 1 4                               
+       24 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:106.2,107.9 2 115                            
+       25 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:108.3,109.1 1 6                              
+       26 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:110.2,110.30 1 109                           
+       27 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:111.3,112.1 1 22                             
+       28 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:113.2,113.56 1 87                            
+       29 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:114.3,115.1 1 13                             
+       30 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:117.2,118.16 2 74                            
+       31 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:119.3,120.1 1 68                             
+       32 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:121.2,121.16 1 74                            
+       33 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:122.3,123.1 1 18                             
+       34 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:124.2,124.20 1 56                            
+       35 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:128.2,130.49 1 6                             
+       36 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:130.51,130.73 1 65                           
+       37 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:135.2,137.49 1 1                             
+       38 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:137.51,137.67 1 9                            
+       39 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:141.48,141.67 1 9                            
+       40 -github.com/RiUrrea/Sezzle_Calculator/backend/internal/calculat
+          -or/calculator.go:142.48,142.67 1 7                            
+     … +81 lines (ctrl+o to expand)
+
+● Write(COVERAGE.md)
+  ⎿  Wrote 66 lines to COVERAGE.md
+       1 # Test coverage
+       2 
+       3 Measured on 2026-11-30 (commit `532900e` + working tree). CI (`.
+         github/workflows/ci.yml`) runs the same commands on every push a
+         nd pull request.
+       4 
+       5 ## Backend (Go)
+       6 
+       7 Statement coverage, `go test -covermode=atomic`:
+       8 
+     … +58 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The --coverage.skipFull=false flag I put in COVERAGE.md doesn't work. I'm
+  replacing that line with the HTML report, which does show every file.
+
+● Update(COVERAGE.md)
+  ⎿  Added 1 line, removed 1 line
+      55 
+      56  The HTML report is written to `frontend/coverage/index.html`. O
+          pen it with `start coverage/index.html` (Windows), `open covera
+          ge/index.html` (macOS) or `xdg-open coverage/index.html` (Linux
+          ).
+      57 
+      58 -The terminal table only lists files below 100%. For the full pe
+         -r-file numbers, add `--coverage.reporter=text --coverage.skipFu
+         -ll=false`.                                                     
+      58 +The terminal table only lists files below 100%. The HTML report
+         + shows every file.                                             
+      59 
+      60  ### Uncovered
+      61 
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I ran both test suites with coverage and wrote COVERAGE.md at the root. All
+  tests pass; it isn't committed.
+
+  Backend: 82.6% of statements in total.
+  - internal/calculator is at 100% and internal/api at 98.0%.
+  - cmd/server is at 0% because it has no tests: wiring, signal handling and
+    shutdown are only exercised by running the server (the Docker healthcheck).
+  - handler.go:155 isn't covered: it logs 5xx calculation errors at error level,
+    but Calculate only ever returns errors that map to 4xx, so it's a defensive
+    branch.
+  - handler.go:319 isn't covered: the re-panic on http.ErrAbortHandler has no
+    test.
+
+  Frontend: 177 tests in 6 files; 97.36% of statements, 92.85% of branches, 100%
+  of functions and lines.
+  - Every file is at 100% except Calculator.tsx (95.78% statements, 87.03%
+    branches).
+  - What's missing there is defensive guards only: dropping a response after
+    unmount (:47, :55), an operation name that isn't in the list (:81),
+    submitting while a request is pending (:98), and ?? '' / [] fallbacks for
+    states that can't happen (:169, :197).
+
+  The file includes the exact commands for both sides and how to open the HTML
+  reports. The backend total is the same with or without -race. I ran it locally
+  without -race, because -race needs a C compiler and the file says so.
+
+  There's no .gitignore at the repo root. Running the documented backend command
+  will leave backend/coverage.out showing up in git status as an untracked
+  file. If you want, I can add a root .gitignore with backend/coverage.out and
+  backend/coverage.html.
+
+✻ Sautéed for 1m 34s · done 2:36 AM
+
+※ recap: You're building the Sezzle calculator take-home, and I just wrote COVERAGE.md with the coverage numbers and the commands to reproduce them. Next, review and commit it, and say whether you want a root .gitignore so backend/coverage.out stays out of git. (turn off recaps in /config)
+
+❯ Write the root README.md: overview, all 7 operations, architecture, setup and 
+  how to run locally and with Docker, API reference with curl examples for      
+  success and error cases, how to run tests and see coverage (link              
+  COVERAGE.md), and design decisions and tradeoffs: standard library only, a    
+  single /calculate endpoint plus /operations driven by an operation registry,  
+  400 vs 413 vs 422, float64 with non-finite checks and display rounding to 15  
+  significant digits, stale responses ignored with a request counter instead of 
+  AbortSignal, arity validated as an integer >= 1 with no upper cap since the   
+  backend is trusted.                                                           
+                                                                                
+  Add an Assumptions section and a Possible improvements section. Possible      
+  improvements must include these, decided in an earlier review: extract hooks  
+  or a reducer from Calculator, focus management and announcing the loading     
+  state, noUncheckedIndexedAccess and ApiError as a discriminated union,        
+  request timeout and Accept header, a visible Result caption, a secondary      
+  Retry style, encoding errors before WriteHeader.                              
+                                                                                
+  Link docs/ai-sessions and PROMPTS.md. Keep it concise and accurate to the     
+  code; verify every curl example against the running server.                   
+
+  Read 1 file, listed 1 directory, ran 1 shell command · 1 failed (ctrl+o to expand)
+
+● Running every curl example I plan to use against the backend directly (go run
+  on :8080) and through the nginx container on :3000.
+
+● Bash(cd /c/Users/Santi/Documents/sezzle-calculator/backend && go build -o
+      ../srv-tmp.exe ./cmd/server && echo built; docker compose -f
+      ../docker-compose.yml ps --for…)
+  ⎿  built
+     backend Up 12 minutes (healthy)
+     frontend Up 11 minutes
+  ⎿  1 file changed (binary, mode only or too large to show)
+     srv-tmp.exe
+
+● Bash(cd /c/Users/Santi/Documents/sezzle-calculator && ./srv-tmp.exe >
+      srv-tmp.log 2>&1 & sleep 1
+      cd /c/Users/Santi/Documents/sezzle-calculator…)
+  ⎿  ### health
+     HTTP/1.1 200 OK
+     Content-Type: application/json
+     … +276 lines (ctrl+o to expand)
+  ⎿  Created big-tmp.txt +1
+      1 +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                                                                
+        +                 … [+18000 chars]                               
+  ⎿  Created srv-tmp.log +30
+       1 +{"time":"2026-11-30T02:41:37.1665128-05:00","level":"INFO","msg
+         +":"server starting","addr":":8080"}                            
+       2 +{"time":"2026-11-30T02:41:37.4370965-05:00","level":"INFO","msg
+         +":"request","method":"GET","path":"/api/v1/operations","status"
+         +:200,"duration":0}                                             
+       3 +{"time":"2026-11-30T02:41:37.5235201-05:00","level":"INFO","msg
+         +":"request","method":"POST","path":"/api/v1/calculate","status"
+         +:200,"duration":0}                                             
+       4 +{"time":"2026-11-30T02:41:37.6004332-05:00","level":"INFO","msg
+         +":"request","method":"POST","path":"/api/v1/calculate","status"
+         +:200,"duration":0}                                             
+       5 +{"time":"2026-11-30T02:41:37.6717782-05:00","level":"INFO","msg
+         +":"request","method":"POST","path":"/api/v1/calculate","status"
+         +:200,"duration":0}                                             
+       6 +{"time":"2026-11-30T02:41:37.7332794-05:00","level":"INFO","msg
+         +":"request","method":"POST","path":"/api/v1/calculate","status"
+         +:200,"duration":0}                                             
+       7 +{"time":"2026-11-30T02:41:37.8350093-05:00","level":"INFO","msg
+         +":"request","method":"POST","path":"/api/v1/calculate","status"
+         +:200,"duration":0}                                             
+       8 +{"time":"2026-11-30T02:41:37.9175546-05:00","level":"INFO","msg
+         +":"request","method":"POST","path":"/api/v1/calculate","status"
+         +:200,"duration":0}                                             
+       9 +{"time":"2026-11-30T02:41:38.0009325-05:00","level":"INFO","msg
+         +":"request","method":"POST","path":"/api/v1/calculate","status"
+         +:200,"duration":550100}                                        
+      10 +{"time":"2026-11-30T02:41:38.0938048-05:00","level":"INFO","msg
+         +":"request","method":"POST","path":"/api/v1/calculate","status"
+         +:200,"duration":0}                                             
+      11 +{"time":"2026-11-30T02:41:38.1998843-05:00","level":"INFO","msg
+         +":"calculation rejected","operation":"divide","code":"division_
+         +by_zero","error":"divide: division by zero"}                   
+      12 +{"time":"2026-11-30T02:41:38.1998843-05:00","level":"INFO","msg
+         +":"request","method":"POST","path":"/api/v1/calculate","status"
+         +:422,"duration":0}                                             
+      13 +{"time":"2026-11-30T02:41:38.2850282-05:00","level":"INFO","msg
+         +":"calculation rejected","operation":"sqrt","code":"negative_sq
+         +rt","error":"sqrt: square root of a negative number"}          
+      14 +{"time":"2026-11-30T02:41:38.2850282-05:00","level":"INFO","msg
+         +":"request","method":"POST","path":"/api/v1/calculate","status"
+         +:422,"duration":0}                                             
+      15 +{"time":"2026-11-30T02:41:38.3607104-05:00","level":"INFO","msg
+         +":"calculation rejected","operation":"power","code":"result_out
+         +_of_range","error":"power: result out of range"}               
+      16 +{"time":"2026-11-30T02:41:38.3607104-05:00","level":"INFO","msg
+         +":"request","method":"POST","path":"/api/v1/calculate","status"
+         +:422,"duration":0}                                             
+      17 +{"time":"2026-11-30T02:41:38.4189748-05:00","level":"INFO","msg
+         +":"calculation rejected","operation":"power","code":"undefined_
+         +result","error":"power: undefined result"}                     
+      18 +{"time":"2026-11-30T02:41:38.4189748-05:00","level":"INFO","msg
+         +":"request","method":"POST","path":"/api/v1/calculate","status"
+         +:422,"duration":0}                                             
+      19 +{"time":"2026-11-30T02:41:38.5093372-05:00","level":"INFO","msg
+         +":"calculation rejected","operation":"modulo","code":"unknown_o
+         +peration","error":"unknown operation: \"modulo\""}             
+      20 +{"time":"2026-11-30T02:41:38.5093372-05:00","level":"INFO","msg
+         +":"request","method":"POST","path":"/api/v1/calculate","status"
+         +:400,"duration":0}                                             
+      21 +{"time":"2026-11-30T02:41:38.5709262-05:00","level":"INFO","msg
+         +":"calculation rejected","operation":"sqrt","code":"invalid_ope
+         +rand_count","error":"invalid operand count: sqrt expects 1 oper
+         +ands, got 2"}                                                  
+      22 +{"time":"2026-11-30T02:41:38.5709262-05:00","level":"INFO","msg
+         +":"request","method":"POST","path":"/api/v1/calculate","status"
+         +:400,"duration":2015700}                                       
+      23 +{"time":"2026-11-30T02:41:38.6456131-05:00","level":"INFO","msg
+         +":"invalid request body","error":"json: cannot unmarshal string
+         + into calculateRequest.operands.1 of type float64"}            
+      24 +{"time":"2026-11-30T02:41:38.6456131-05:00","level":"INFO","msg
+         +":"request","method":"POST","path":"/api/v1/calculate","status"
+         +:400,"duration":0}                                             
+      25 +{"time":"2026-11-30T02:41:38.728344-05:00","level":"INFO","msg"
+         +:"invalid request body","error":"json: unknown field \"extra\""
+         +}                                                              
+      26 +{"time":"2026-11-30T02:41:38.728344-05:00","level":"INFO","msg"
+         +:"request","method":"POST","path":"/api/v1/calculate","status":
+         +400,"duration":1454400}                                        
+      27 +{"time":"2026-11-30T02:41:38.8378453-05:00","level":"INFO","msg
+         +":"request body too large","limit":16384}                      
+      28 +{"time":"2026-11-30T02:41:38.8378453-05:00","level":"INFO","msg
+         +":"request","method":"POST","path":"/api/v1/calculate","status"
+         +:413,"duration":0}                                             
+      29 +{"time":"2026-11-30T02:41:38.9166325-05:00","level":"INFO","msg
+         +":"request","method":"GET","path":"/api/v1/nope","status":404,"
+         +duration":0}                                                   
+      30 +{"time":"2026-11-30T02:41:38.9961445-05:00","level":"INFO","msg
+         +":"request","method":"GET","path":"/api/v1/calculate","status":
+         +405,"duration":0}                                              
+
+● Bash(head -c 20000 /dev/zero | tr '\0' ' ' | curl -s -w ' %{http_code}\n' -X
+      POST localhost:8080/api/v1/calculate -H 'Content-Type: application/json'
+      --data-binary @…)
+  ⎿  {
+       "error": {
+         "code": "request_too_large",
+     … +12 lines (ctrl+o to expand)
+  ⎿  Deleted big-tmp.txt -1
+      1 -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                                                                
+        -                 … [+18000 chars]                               
+  ⎿  Deleted srv-tmp.log -30
+       1 -{"time":"2026-11-30T02:41:37.1665128-05:00","level":"INFO","msg
+         -":"server starting","addr":":8080"}                            
+       2 -{"time":"2026-11-30T02:41:37.4370965-05:00","level":"INFO","msg
+         -":"request","method":"GET","path":"/api/v1/operations","status"
+         -:200,"duration":0}                                             
+       3 -{"time":"2026-11-30T02:41:37.5235201-05:00","level":"INFO","msg
+         -":"request","method":"POST","path":"/api/v1/calculate","status"
+         -:200,"duration":0}                                             
+       4 -{"time":"2026-11-30T02:41:37.6004332-05:00","level":"INFO","msg
+         -":"request","method":"POST","path":"/api/v1/calculate","status"
+         -:200,"duration":0}                                             
+       5 -{"time":"2026-11-30T02:41:37.6717782-05:00","level":"INFO","msg
+         -":"request","method":"POST","path":"/api/v1/calculate","status"
+         -:200,"duration":0}                                             
+       6 -{"time":"2026-11-30T02:41:37.7332794-05:00","level":"INFO","msg
+         -":"request","method":"POST","path":"/api/v1/calculate","status"
+         -:200,"duration":0}                                             
+       7 -{"time":"2026-11-30T02:41:37.8350093-05:00","level":"INFO","msg
+         -":"request","method":"POST","path":"/api/v1/calculate","status"
+         -:200,"duration":0}                                             
+       8 -{"time":"2026-11-30T02:41:37.9175546-05:00","level":"INFO","msg
+         -":"request","method":"POST","path":"/api/v1/calculate","status"
+         -:200,"duration":0}                                             
+       9 -{"time":"2026-11-30T02:41:38.0009325-05:00","level":"INFO","msg
+         -":"request","method":"POST","path":"/api/v1/calculate","status"
+         -:200,"duration":550100}                                        
+      10 -{"time":"2026-11-30T02:41:38.0938048-05:00","level":"INFO","msg
+         -":"request","method":"POST","path":"/api/v1/calculate","status"
+         -:200,"duration":0}                                             
+      11 -{"time":"2026-11-30T02:41:38.1998843-05:00","level":"INFO","msg
+         -":"calculation rejected","operation":"divide","code":"division_
+         -by_zero","error":"divide: division by zero"}                   
+      12 -{"time":"2026-11-30T02:41:38.1998843-05:00","level":"INFO","msg
+         -":"request","method":"POST","path":"/api/v1/calculate","status"
+         -:422,"duration":0}                                             
+      13 -{"time":"2026-11-30T02:41:38.2850282-05:00","level":"INFO","msg
+         -":"calculation rejected","operation":"sqrt","code":"negative_sq
+         -rt","error":"sqrt: square root of a negative number"}          
+      14 -{"time":"2026-11-30T02:41:38.2850282-05:00","level":"INFO","msg
+         -":"request","method":"POST","path":"/api/v1/calculate","status"
+         -:422,"duration":0}                                             
+      15 -{"time":"2026-11-30T02:41:38.3607104-05:00","level":"INFO","msg
+         -":"calculation rejected","operation":"power","code":"result_out
+         -_of_range","error":"power: result out of range"}               
+      16 -{"time":"2026-11-30T02:41:38.3607104-05:00","level":"INFO","msg
+         -":"request","method":"POST","path":"/api/v1/calculate","status"
+         -:422,"duration":0}                                             
+      17 -{"time":"2026-11-30T02:41:38.4189748-05:00","level":"INFO","msg
+         -":"calculation rejected","operation":"power","code":"undefined_
+         -result","error":"power: undefined result"}                     
+      18 -{"time":"2026-11-30T02:41:38.4189748-05:00","level":"INFO","msg
+         -":"request","method":"POST","path":"/api/v1/calculate","status"
+         -:422,"duration":0}                                             
+      19 -{"time":"2026-11-30T02:41:38.5093372-05:00","level":"INFO","msg
+         -":"calculation rejected","operation":"modulo","code":"unknown_o
+         -peration","error":"unknown operation: \"modulo\""}             
+      20 -{"time":"2026-11-30T02:41:38.5093372-05:00","level":"INFO","msg
+         -":"request","method":"POST","path":"/api/v1/calculate","status"
+         -:400,"duration":0}                                             
+      21 -{"time":"2026-11-30T02:41:38.5709262-05:00","level":"INFO","msg
+         -":"calculation rejected","operation":"sqrt","code":"invalid_ope
+         -rand_count","error":"invalid operand count: sqrt expects 1 oper
+         -ands, got 2"}                                                  
+      22 -{"time":"2026-11-30T02:41:38.5709262-05:00","level":"INFO","msg
+         -":"request","method":"POST","path":"/api/v1/calculate","status"
+         -:400,"duration":2015700}                                       
+      23 -{"time":"2026-11-30T02:41:38.6456131-05:00","level":"INFO","msg
+         -":"invalid request body","error":"json: cannot unmarshal string
+         - into calculateRequest.operands.1 of type float64"}            
+      24 -{"time":"2026-11-30T02:41:38.6456131-05:00","level":"INFO","msg
+         -":"request","method":"POST","path":"/api/v1/calculate","status"
+         -:400,"duration":0}                                             
+      25 -{"time":"2026-11-30T02:41:38.728344-05:00","level":"INFO","msg"
+         -:"invalid request body","error":"json: unknown field \"extra\""
+         -}                                                              
+      26 -{"time":"2026-11-30T02:41:38.728344-05:00","level":"INFO","msg"
+         -:"request","method":"POST","path":"/api/v1/calculate","status":
+         -400,"duration":1454400}                                        
+      27 -{"time":"2026-11-30T02:41:38.8378453-05:00","level":"INFO","msg
+         -":"request body too large","limit":16384}                      
+      28 -{"time":"2026-11-30T02:41:38.8378453-05:00","level":"INFO","msg
+         -":"request","method":"POST","path":"/api/v1/calculate","status"
+         -:413,"duration":0}                                             
+      29 -{"time":"2026-11-30T02:41:38.9166325-05:00","level":"INFO","msg
+         -":"request","method":"GET","path":"/api/v1/nope","status":404,"
+         -duration":0}                                                   
+      30 -{"time":"2026-11-30T02:41:38.9961445-05:00","level":"INFO","msg
+         -":"request","method":"GET","path":"/api/v1/calculate","status":
+         -405,"duration":0}                                              
+  ⎿  … +1 file changed
+     srv-tmp.exe
+
+● Write(README.md)
+  ⎿  Wrote 233 lines to README.md
+       1 # Sezzle Calculator
+       2 
+       3 A full-stack calculator: a React + TypeScript frontend that call
+         s a Go REST microservice. The backend does all the arithmetic. T
+         he frontend validates input, calls the API and displays the resu
+         lt or error.
+       4 
+       5 ## Operations
+       6 
+       7 | Operation | Operands | Result |
+     … +226 lines (ctrl+o to expand)
+
+● Update(README.md)
+  ⎿  Added 3 lines, removed 3 lines
+      154  ## Tests and coverage
+      155 
+      156  ```sh
+      157 -cd backend  && go test -race ./...     # -race needs cgo; drop
+          - it if there's no C compiler                                  
+      158 -cd frontend && npm test                # Vitest               
+      159 -cd frontend && npm run lint && npm run build   # oxlint; tsc -
+          -b also type-checks the tests                                  
+      157 +(cd backend  && go test -race ./...)            # -race needs 
+          +cgo; drop it if there's no C compiler                         
+      158 +(cd frontend && npm test)                       # Vitest      
+      159 +(cd frontend && npm run lint && npm run build)  # oxlint; tsc 
+          +-b also type-checks the tests                                 
+      160  ```
+      161 
+      162  Current numbers, coverage commands and how to open the HTML re
+           ports are in **[COVERAGE.md](COVERAGE.md)**.
+
+● I wrote README.md at the repo root, and every curl example in it matches the
+  live server. The link to PROMPTS.md doesn't work yet because that file doesn't
+  exist. Nothing is committed.
+
+  Curl checks: I ran every example against a local backend on :8080, and checked
+  one through the nginx container on :3000. Statuses, error codes, messages and
+  the Allow headers are copied exactly from the responses:
+  - 200 for all 7 operations, plus 0.1 + 0.2.
+  - 422 for division_by_zero, negative_sqrt, result_out_of_range (power [10, 
+    400]) and undefined_result (power [-8, 0.5]).
+  - 400 for unknown_operation, invalid_operand_count and invalid_json, the last
+    from both a string operand and an unknown field.
+  - 413 from the piped 20 KB body, exactly as written in the README.
+  - 404, and 405 with Allow: POST or Allow: GET, HEAD.
+
+  I stopped the local server and deleted its temporary files. The Docker stack
+  is still running.
+
+  What's in it: every section you listed, with the design decisions in your
+  order. The Possible improvements section has all seven items from the review.
+  I added one extra, logging unexpected responses, from the CLAUDE.md list;
+  delete it if you want the review list only.
+
+  What you might want to check:
+  - PROMPTS.md: it's on the Status list but not written yet. I can draft it, or
+    you can remove the link.
+  - invalid_operand: the error table describes it without a curl example. Plain
+    JSON can't carry NaN or Infinity, and a too-large number like 1e400 fails
+    during decoding as invalid_json. So this code can't be reached over HTTP;
+    only the domain tests exercise it.
+  - Assumptions section: I took these from the code and CLAUDE.md, not from the
+    take-home brief. Things like operation names being case-sensitive, no
+    string-to-number conversion, and no auth or rate limiting are worth checking
+    against the brief.
+  - Node version: the local-setup section says "a current Node.js LTS" rather
+    than a pinned version, to match CI (lts/*).
+
+✻ Baked for 1m 41s · done 2:42 AM
+
+❯ /export ../docs/ai-sessions/03-docker-docs.txt                                
+  ⎿  Conversation exported to
+     C:\Users\Santi\Documents\docs\ai-sessions\03-docker-docs.txt
