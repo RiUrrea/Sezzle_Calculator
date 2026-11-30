@@ -1,6 +1,6 @@
-export type ParseResult =
-  | { ok: true; value: number }
-  | { ok: false; error: 'empty' | 'invalid' | 'not_finite' }
+export type ParseError = 'empty' | 'invalid' | 'not_finite'
+
+export type ParseResult = { ok: true; value: number } | { ok: false; error: ParseError }
 
 const PLAIN_DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/
 

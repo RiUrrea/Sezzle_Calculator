@@ -1,4 +1,4 @@
-const OPERATION_LABELS: Record<string, string> = {
+const OPERATION_LABELS: Readonly<Record<string, string>> = {
   add: 'Add',
   subtract: 'Subtract',
   multiply: 'Multiply',
@@ -8,7 +8,7 @@ const OPERATION_LABELS: Record<string, string> = {
   percentage: 'Percentage',
 }
 
-const OPERAND_LABELS: Record<string, string[]> = {
+const OPERAND_LABELS: Readonly<Record<string, readonly string[]>> = {
   add: ['a', 'b'],
   subtract: ['a', 'b'],
   multiply: ['a', 'b'],
@@ -19,13 +19,12 @@ const OPERAND_LABELS: Record<string, string[]> = {
 }
 
 export function operationLabel(name: string): string {
-  return OPERATION_LABELS[name] ?? name
+  return Object.hasOwn(OPERATION_LABELS, name) ? OPERATION_LABELS[name] : name
 }
 
-export function operandLabels(name: string, arity: number): string[] {
-  const known = OPERAND_LABELS[name]
-  if (known && known.length === arity) {
-    return known
+export function operandLabels(name: string, arity: number): readonly string[] {
+  if (Object.hasOwn(OPERAND_LABELS, name) && OPERAND_LABELS[name].length === arity) {
+    return OPERAND_LABELS[name]
   }
   return Array.from({ length: arity }, (_, i) => `Operand ${i + 1}`)
 }

@@ -37,26 +37,26 @@ const NETWORK_MESSAGE = 'Could not reach the server. Check your connection and t
 const UNEXPECTED_MESSAGE = 'The server returned an unexpected response. Please try again.'
 
 export async function getOperations(): Promise<Operation[]> {
-  const body = await request('/operations')
+  const { status, body } = await request('/operations')
   if (!isRecord(body) || !Array.isArray(body.operations) || !body.operations.every(isOperation)) {
-    throw unexpected(200)
+    throw unexpected(status)
   }
   return body.operations
 }
 
 export async function calculate(operation: string, operands: number[]): Promise<CalculationResult> {
-  const body = await request('/calculate', {
+  const { status, body } = await request('/calculate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ operation, operands }),
   })
   if (!isCalculationResult(body)) {
-    throw unexpected(200)
+    throw unexpected(status)
   }
   return body
 }
 
-async function request(path: string, init?: RequestInit): Promise<unknown> {
+async function request(path: string, init?: RequestInit): Promise<{ status: number; body: unknown }> {
   let response: Response
   try {
     response = await fetch(API_BASE + path, init)
@@ -78,7 +78,7 @@ async function request(path: string, init?: RequestInit): Promise<unknown> {
   if (body === undefined) {
     throw unexpected(response.status)
   }
-  return body
+  return { status: response.status, body }
 }
 
 async function readJson(response: Response): Promise<unknown> {
@@ -98,7 +98,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isOperation(value: unknown): value is Operation {
-  return isRecord(value) && typeof value.name === 'string' && typeof value.arity === 'number'
+  return (
+    isRecord(value) &&
+    typeof value.name === 'string' &&
+    typeof value.arity === 'number' &&
+    Number.isInteger(value.arity) &&
+    value.arity >= 1
+  )
 }
 
 function isCalculationResult(value: unknown): value is CalculationResult {

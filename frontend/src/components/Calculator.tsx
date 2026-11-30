@@ -1,13 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { ApiError, calculate, getOperations } from '../api/client'
 import type { Operation } from '../api/client'
 import { formatResult } from '../lib/formatResult'
 import { operandLabels, operationLabel } from '../lib/operationLabels'
 import { parseOperand } from '../lib/parseOperand'
-import type { ParseResult } from '../lib/parseOperand'
-
-type ParseError = Extract<ParseResult, { ok: false }>['error']
+import type { ParseError } from '../lib/parseOperand'
 
 const FIELD_ERROR_MESSAGES: Record<ParseError, string> = {
   empty: 'Enter a number.',
@@ -28,6 +26,7 @@ export function Calculator() {
   const [calcError, setCalcError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
   const latestRequest = useRef(0)
+  const idPrefix = useId()
 
   useEffect(() => {
     let active = true
@@ -81,12 +80,20 @@ export function Calculator() {
     event.preventDefault()
     if (pending) return
 
-    const parsed = values.map(parseOperand)
-    const errors = parsed.map((p) => (p.ok ? null : FIELD_ERROR_MESSAGES[p.error]))
+    const operands: number[] = []
+    const errors: (string | null)[] = []
+    for (const value of values) {
+      const parsed = parseOperand(value)
+      if (parsed.ok) {
+        operands.push(parsed.value)
+        errors.push(null)
+      } else {
+        errors.push(FIELD_ERROR_MESSAGES[parsed.error])
+      }
+    }
     setFieldErrors(errors)
     if (errors.some((e) => e !== null)) return
 
-    const operands = parsed.map((p) => (p.ok ? p.value : 0))
     const requestId = ++latestRequest.current
     setPending(true)
     setResult(null)
@@ -110,22 +117,30 @@ export function Calculator() {
 
   if (loadError !== null) {
     return (
-      <section className="calculator">
+      <div className="calculator">
         <p role="alert" className="error">
           {loadError}
         </p>
         <button type="button" onClick={handleRetry}>
           Retry
         </button>
-      </section>
+      </div>
     )
   }
 
   if (operations === null) {
     return (
-      <section className="calculator">
+      <div className="calculator">
         <p>Loading operations…</p>
-      </section>
+      </div>
+    )
+  }
+
+  if (operations.length === 0) {
+    return (
+      <div className="calculator">
+        <p>No operations available.</p>
+      </div>
     )
   }
 
@@ -133,11 +148,11 @@ export function Calculator() {
   const labels = current ? operandLabels(current.name, current.arity) : []
 
   return (
-    <section className="calculator">
+    <div className="calculator">
       <form onSubmit={handleSubmit} noValidate>
         <div className="field">
-          <label htmlFor="operation">Operation</label>
-          <select id="operation" value={selected} onChange={(e) => handleOperationChange(e.target.value)}>
+          <label htmlFor={`${idPrefix}-operation`}>Operation</label>
+          <select id={`${idPrefix}-operation`} value={selected} onChange={(e) => handleOperationChange(e.target.value)}>
             {operations.map((op) => (
               <option key={op.name} value={op.name}>
                 {operationLabel(op.name)}
@@ -147,7 +162,7 @@ export function Calculator() {
         </div>
 
         {labels.map((label, i) => {
-          const inputId = `operand-${i}`
+          const inputId = `${idPrefix}-operand-${i}`
           const errorId = `${inputId}-error`
           const error = fieldErrors[i] ?? null
           return (
@@ -186,6 +201,6 @@ export function Calculator() {
           {calcError}
         </p>
       )}
-    </section>
+    </div>
   )
 }
