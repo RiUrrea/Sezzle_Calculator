@@ -81,6 +81,54 @@ Priorities: correctness, clarity, maintainability, tests. Time budget 2-4 hours.
 - `PORT` read from env with a default.
 - No CORS: Vite dev proxy in development, nginx same-origin proxy for `/api` in Docker.
 
+## Frontend design decisions
+
+### Stack and layout
+- Vite + React + TypeScript in `frontend/`; tests with Vitest (jsdom), React Testing Library, user-event, jest-dom; v8 coverage.
+- `src/api/`: typed API client, no React. `src/components/`: UI. `src/lib/`: pure helpers (input parsing, result formatting, labels).
+- API base path is a single constant (`/api/v1`); no hardcoded URLs scattered in the client.
+- Vite dev proxy sends `/api` to the backend; target read from an env variable, default `http://localhost:8080`. No CORS.
+- Plain CSS, no UI library.
+
+### API client
+- `getOperations()` and `calculate(operation, operands)` return typed results.
+- 2xx bodies are validated with small hand-written type guards (no schema library); a body that fails the guard is an unexpected response.
+- Failures throw `ApiError` with three distinct cases:
+  - Backend error: response carries the error envelope -> HTTP status + `code` + `message`.
+  - Network failure: `fetch` rejects.
+  - Unexpected response: a server answered but the body is not the envelope or fails the type guard (e.g. the Vite/nginx proxy's 502/504 HTML when the backend is down).
+
+### Error messages
+- The backend `message` is user-facing and the API is the source of truth: the UI shows it as-is, no code -> text mapping.
+- The frontend writes its own text only for network failures and unexpected responses.
+
+### Input validation (client-side)
+- Inputs are `type="text"` with `inputMode="decimal"` (not `type="number"`, which hides partial input like `"1e"` as `""`).
+- Valid operand: trimmed, non-empty, plain decimal with optional exponent, finite. Rejects `""`, whitespace, `0x10`, `12abc`, `Infinity`, `NaN` (`JSON.stringify(Infinity)` would send `null`).
+- Math errors (division by zero, negative sqrt, out of range) are left to the backend.
+
+### Result display
+- Pure `formatResult(x)`: `Number(x.toPrecision(15))`, no `toLocaleString` (e.g. 0.30000000000000004 -> 0.3).
+- The raw value is shown in a `title` attribute on the result.
+
+### Operations and labels
+- The operation list and arity come from `GET /api/v1/operations`; the number of inputs follows arity.
+- A frontend label map gives display names and operand labels (power: base/exponent, divide: dividend/divisor, percentage: percent/of, others: a/b); unknown operations fall back to the raw name and generic labels. Backend unchanged.
+
+### UI states and accessibility
+- `/operations` failure -> error message with a Retry button.
+- Changing operation or inputs clears the stale result/error.
+- Switching to a unary operation drops the second operand so it is never sent.
+- Submit disabled while loading; responses from superseded requests are ignored.
+- Real `<form onSubmit>` with a `type="submit"` button (Enter submits for free).
+- Result in an `aria-live="polite"` region; errors use `role="alert"`; field errors via `aria-invalid` + `aria-describedby`; visible focus; responsive layout.
+
+### Testing
+- API client tested once, with a mocked `fetch` (`vi.stubGlobal` / `vi.spyOn`): request shape, success, the three error cases, malformed JSON.
+- Components tested with the API client module mocked (`vi.mock`), so each layer is tested once.
+- Pure helpers (parser, formatter, labels) unit-tested directly.
+- No extra mocking library.
+
 ## Status
 - [ ] Backend
 - [ ] Frontend
