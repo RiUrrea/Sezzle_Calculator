@@ -110,6 +110,17 @@ describe('Calculator: loading operations', () => {
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
   })
 
+  it('shows an empty state, not a broken form, when the API returns no operations', async () => {
+    getOperationsMock.mockResolvedValue([])
+    render(<Calculator />)
+
+    expect(await screen.findByText(/no operations available/i)).toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Operation' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^calculat/i })).not.toBeInTheDocument()
+    expect(screen.queryByText(/loading operations/i)).not.toBeInTheDocument()
+    expect(calculateMock).not.toHaveBeenCalled()
+  })
+
   it('shows the backend message when loading fails with a backend error', async () => {
     getOperationsMock.mockRejectedValue(
       new ApiError('backend', 'Something went wrong.', { status: 500, code: 'internal_error' }),

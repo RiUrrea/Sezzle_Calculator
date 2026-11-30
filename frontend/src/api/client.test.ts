@@ -122,6 +122,12 @@ describe('getOperations', () => {
     ['operation without arity', { operations: [{ name: 'add' }] }],
     ['operation with non-string name', { operations: [{ name: 1, arity: 2 }] }],
     ['operation with non-number arity', { operations: [{ name: 'add', arity: '2' }] }],
+    // Arity must be a positive integer: the UI builds Array(arity) from it,
+    // which throws RangeError for negative or fractional lengths.
+    ['operation with zero arity', { operations: [{ name: 'add', arity: 0 }] }],
+    ['operation with negative arity', { operations: [{ name: 'add', arity: -1 }] }],
+    ['operation with fractional arity', { operations: [{ name: 'add', arity: 1.5 }] }],
+    ['one bad operation among valid ones', { operations: [{ name: 'add', arity: 2 }, { name: 'sqrt', arity: -1 }] }],
     ['body is null', null],
   ])('throws an unexpected ApiError for a 2xx with a malformed body (%s)', async (_, body) => {
     fetchMock.mockResolvedValue(jsonResponse(200, body))
@@ -129,6 +135,32 @@ describe('getOperations', () => {
     const err = await expectApiError(getOperations())
     expect(err.kind).toBe('unexpected')
     expect(err.status).toBe(200)
+  })
+
+  it('accepts unary and binary arities', async () => {
+    const ops = [
+      { name: 'sqrt', arity: 1 },
+      { name: 'add', arity: 2 },
+    ]
+    fetchMock.mockResolvedValue(jsonResponse(200, { operations: ops }))
+
+    await expect(getOperations()).resolves.toEqual(ops)
+  })
+
+  it('reports the actual 2xx status for a malformed body', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(201, { unexpected: true }))
+
+    const err = await expectApiError(getOperations())
+    expect(err.kind).toBe('unexpected')
+    expect(err.status).toBe(201)
+  })
+
+  it('throws an unexpected ApiError with status 204 for an empty response', async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
+
+    const err = await expectApiError(getOperations())
+    expect(err.kind).toBe('unexpected')
+    expect(err.status).toBe(204)
   })
 
   it('throws an unexpected ApiError for a 2xx with a non-JSON body', async () => {
@@ -253,5 +285,21 @@ describe('calculate', () => {
     const err = await expectApiError(calculate('add', [1, 2]))
     expect(err.kind).toBe('unexpected')
     expect(err.status).toBe(200)
+  })
+
+  it('reports the actual 2xx status for a malformed body', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(201, { operation: 'add', operands: [1, 2] }))
+
+    const err = await expectApiError(calculate('add', [1, 2]))
+    expect(err.kind).toBe('unexpected')
+    expect(err.status).toBe(201)
+  })
+
+  it('throws an unexpected ApiError with status 204 for an empty response', async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
+
+    const err = await expectApiError(calculate('add', [1, 2]))
+    expect(err.kind).toBe('unexpected')
+    expect(err.status).toBe(204)
   })
 })

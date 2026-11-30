@@ -28,7 +28,7 @@ describe('formatResult', () => {
 
   it('rounds to 15 significant digits', () => {
     expect(formatResult(1 / 3)).toBe('0.333333333333333')
-    expect(formatResult(123456789.123456789)).toBe('123456789.123457')
+    expect(formatResult(123456789.12345679)).toBe('123456789.123457')
   })
 
   it('does not add thousands separators (no toLocaleString)', () => {
